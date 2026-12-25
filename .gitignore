@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+data/
+samples/
+runs/
+*.bin
+*.part
+*.pt
+*.pt.tmp
+*.csv
+*.png
+config.*.json
+environment.*.json
+!results/*
+!figures/*.png

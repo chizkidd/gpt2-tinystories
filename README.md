@@ -1,0 +1,142 @@
+# GPT‑2 124M
+A PyTorch implementation of [Language Models are Unsupervised Multitask Learners](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf) (Radford et al., 2019), trained from scratch on TinyStories.
+
+GPT‑2 small (124M parameters): decoder‑only transformer with causal attention, pre‑LayerNorm blocks, learned positional embeddings and a weight‑tied output head. Training logs, perplexity plots and generated stories come out of the box.
+
+## What matches the paper
+
+| Component | Here | Paper / reference |
+|---|---|---|
+| Architecture | 12 layers, 12 heads, 768 dims, 1024 context, vocab 50,257, 124.4M parameters in total; the script prints **123.7M**, which leaves out the position embeddings | GPT-2 small (the released "124M" model; the paper's table says 117M) |
+| Blocks | pre-LayerNorm, extra LayerNorm after the last block, **tanh-approximate GELU**, biases everywhere | Sec. 2.3 and the released code |
+| Init | N(0, 0.02), positions N(0, 0.01), residual projections scaled by 1/sqrt(2 * n_layer) | released code; residual scaling from Sec. 2.3 |
+| Tokenizer | GPT-2 byte-level BPE (`tiktoken`); `<|endoftext|>` in the corpus becomes the real end-of-text token (id 50256) | Sec. 2.2 |
+| Parity | `python train.py --test` loads the same random weights into HuggingFace `GPT2LMHeadModel` and requires matching logits (atol 2e-5, rtol 1e-4) | released implementation |
+| Optimizer | AdamW (0.9, 0.95), weight decay 0.1 on matrices only, clip 1.0, 500-step warmup then cosine to 10% | the GPT-3 / nanoGPT recipe (the GPT-2 paper does not list a schedule) |
+
+## What differs from the paper (on purpose)
+
+- Data is **TinyStories** (about 0.5B tokens), not WebText, so this reproduces the *architecture and training procedure*, not the paper's zero-shot benchmark numbers.
+- 64 sequences x 1024 tokens (65k tokens) per step; the paper used 512 sequences. Default length is 20,000 steps, about 1.3B tokens or 2.4 passes over TinyStories.
+- bf16 autocast with TF32 matmuls on GPU.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    T[token ids] --> W[token embedding 50257 x 768]
+    P[positions 0..1023] --> E[learned position embedding 1024 x 768]
+    W --> S((add))
+    E --> S
+    S --> D[dropout] --> B
+    subgraph B [12 pre-LayerNorm blocks]
+        direction TB
+        L1[LayerNorm] --> A[causal self-attention, 12 heads] --> R1((residual add))
+        R1 --> L2[LayerNorm] --> M[MLP 768 to 3072 to 768, tanh GELU] --> R2((residual add))
+    end
+    B --> F[final LayerNorm] --> H[output projection, weights tied to token embedding] --> O[logits, next-token cross-entropy]
+```
+
+## Results
+
+**Compute and cost:** one NVIDIA L4 on Modal, about 12.2 hours of training, about $10 including CPU, memory and short test runs (billed, December 2026).
+
+20,000 steps (1.31B tokens) on TinyStories, one Modal L4, about 30k tokens per second. Final validation loss **0.991** (perplexity 2.70); final training loss 0.936.
+
+![Loss](figures/loss.png)
+
+`python plot_results.py` redraws this from `results/`.
+
+## Sample stories
+
+Unedited output, prompt `Once upon a time`, temperature 0.8. Each is the first story in that step's saved sample.
+
+**Step 1,000**
+
+> Once upon a time, there was a tidy garden. In the garden, there was a rare carrot that lived in a big garden. The stones were red and blue.
+> One day, a little girl came to the garden. She saw the hungry carrot and wanted to eat it. The girl started to stir the dirt on the ground. Suddenly, a big wind came and blew the basket. The basket fell on the ground.
+> The lonely carrot was sad because the girl wanted to eat it. She thought of a plan. She would replace the basket with spicy peppers and bring them home. The girl wrote her favorite stories to the garden. The next day, she went to the garden to make a new friend.
+
+**Step 6,000**
+
+> Once upon a time, there was a big, round ball. A little boy named Tom loved to play with the ball. One day, Tom was playing with the round ball in the park. He was having so much fun.
+> Tom saw his friend, Sue. Sue had a sour face. Tom thought Sue would be sad if she was sad. So, Tom asked, "Why are you sad, Sue?" Sue said, "I have no one to play with." Tom wanted to help Sue and make her happy.
+> Tom thought for a moment. Then, he had an idea. Tom gave Sue a big hug and said, "Let's play together!" Sue smiled and they played with the round ball. They laughed and had lots of fun. Now, Sue was not sad anymore because her friend Tom made her happy.
+
+**Step 20,000 (end of training)**
+
+> Once upon a time, a little boy named Tim and his mom went to the park. They saw a big tree with a rope hanging from it. Tim's mom said, "Look, Tim! The rope is hanging from the tree!"
+> As they walked closer, a small bird flew out of the tree. Tim was so surprised that he jumped back and said, "Mom, I don't like the bird!" His mom smiled and said, "That's okay, Tim. The bird is just playing."
+> The bird hopped on the rope and started to swing. But then, something unexpected happened. The rope turned into a swing! The bird sang a pretty song as it swung back and forth. Tim and his mom laughed and clapped. They had a fun day at the park with the swing and the bird.
+
+## Usage
+
+```bash
+pip install -r requirements.txt
+
+python train.py --test                      # correctness suite incl. HF parity (offline, seconds)
+python train.py --bench 20                  # tokens/s and projected cost on this GPU
+
+# quick functional run on any machine
+python train.py --dataset shakespeare --tokenizer bytes --max_steps 200 --n_layer 4 --n_head 4 \
+    --n_embd 128 --block_size 128 --eval_every 50 --eval_iters 10
+
+# production: 64 sequences/step (8 x 8 accumulation by default; `--bench` finds what fits your GPU); resumable, stops cleanly at the time budget
+# the run above took about 12 hours on an L4, so at 7 hours per launch run this twice
+python train.py --dataset tinystories --max_steps 20000 --eval_every 500 --sample_every 1000 \
+    --time_budget_hours 7 --checkpoint /vol/gpt2/ckpt.pt --log_csv /vol/gpt2/metrics.csv \
+    --sample_dir /vol/gpt2/samples --data_root /vol/data
+```
+
+Stories at several temperatures from a trained checkpoint: `python train.py --generate --checkpoint ckpt.pt --temperatures 0.3,0.7,1.0`.
+
+The first TinyStories run downloads the 2.2 GB training file and tokenizes it once (a few minutes, cached as `.bin`). Re-running the same command resumes from the checkpoint.
+
+## Modal runs
+
+`modal_app.py` is a thin execution layer around `train.py` (pinned image, local source packaged
+in, named Volume `gpt2-tinystories` mounted at `/vol`, explicit `volume.commit()` at checkpoint
+boundaries and `volume.reload()` before reads; `TIKTOKEN_CACHE_DIR` points into `/vol/cache`).
+Install the CLI (`pip install modal`) and authenticate (`modal token new`), then:
+
+```bash
+modal run modal_app.py::preflight                              # no GPU: imports, versions, volume check
+# GPU is chosen by env var: MODAL_GPU=A100 modal run ... (default L4)
+modal run modal_app.py::smoke                        # tiny train, then resume it from the Volume
+modal run modal_app.py::bench    --steps 20           # measured tok/s and projected cost
+modal run modal_app.py::train    --dataset tinystories --max-steps 20000 --time-budget-hours 14
+modal run modal_app.py::generate --checkpoint /vol/runs/gpt2/ckpt.pt
+```
+
+Checkpoints, samples, metrics and data caches live under `/vol`.
+
+## Repository Structure
+
+```text
+gpt2-tinystories/
+├── train.py          # CLI, training loop, checkpoint/resume, eval, --bench, --test
+├── modal_app.py      # Modal execution layer: preflight / smoke / bench / train / generate
+├── model.py          # GPT-2 decoder: causal attention, learned positions, weight-tied LM head
+├── process.py        # tokenizer (GPT-2 BPE, or `--tokenizer bytes` for offline tests) + streaming dataset download/tokenization
+├── sampler.py        # autoregressive generation (temperature / top-k / top-p / greedy)
+├── utils.py          # seeding, perplexity, CSV logging, LR schedule, plotting, path detection
+├── plot_results.py   # redraws the loss figure from results/
+├── results/          # metrics.csv and saved sample stories
+├── figures/          # images shown above
+├── docs/             # model diagram
+├── requirements.txt
+└── .github/workflows/ci.yml
+```
+
+## References
+
+```bibtex
+@article{
+    radford2019gpt2,
+    title={Language Models are Unsupervised Multitask Learners},
+    author={Alec Radford and Jeffrey Wu and Rewon Child and David Luan and Dario Amodei and Ilya Sutskever},
+    journal={OpenAI Technical Report},
+    year={2019},
+    url={https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf}
+}
+```

@@ -1,0 +1,152 @@
+"""Modal execution layer for gpt2-tinystories — a thin wrapper around ``train.py``.
+
+Modes:
+
+    modal run modal_app.py::preflight                                # no GPU: imports, versions, volume
+    modal run modal_app.py::smoke                       # tiny train + commit/reload check
+    modal run modal_app.py::bench --steps 20             # measured tok/s and projected cost
+    modal run modal_app.py::train --dataset tinystories --max-steps 20000 --time-budget-hours 7
+    modal run modal_app.py::generate --checkpoint /vol/runs/gpt2/ckpt.pt
+
+Checkpoints are made durable with an explicit volume.commit() at checkpoint boundaries
+(the trainer exits cleanly at its time budget); readers call volume.reload() first.
+TIKTOKEN_CACHE_DIR points into /vol/cache so the BPE vocab is not re-downloaded.
+"""
+
+import os
+import subprocess
+import sys
+import time
+
+import modal
+
+VOL_MOUNT = "/vol"
+VOL_NAME = "gpt2-tinystories"
+GPU = os.environ.get("MODAL_GPU", "L4")  # e.g. MODAL_GPU=A100 modal run ...
+
+
+def _git_sha():
+    try:
+        return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
+                              cwd=os.path.dirname(os.path.abspath(__file__))).stdout.strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+app = modal.App("gpt2-tinystories")
+volume = modal.Volume.from_name(VOL_NAME, create_if_missing=True)
+
+image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .pip_install("torch==2.6.0", index_url="https://download.pytorch.org/whl/cu124")
+    .pip_install("numpy", "tiktoken", "matplotlib")
+    .env({"GIT_SHA": _git_sha()})
+    .add_local_python_source("train", "model", "process", "sampler", "utils")
+)
+
+CACHE_ENV = {
+    "TORCH_HOME": f"{VOL_MOUNT}/cache/torch",
+    "TIKTOKEN_CACHE_DIR": f"{VOL_MOUNT}/cache/tiktoken",
+    "HF_HOME": f"{VOL_MOUNT}/cache/hf",
+}
+
+
+def _run(cmd, timeout_s, commit_every=300):
+    """Run ``cmd``; commit the Volume every ``commit_every`` s so checkpoints survive preemption.
+    Raises RuntimeError (with the exit code) when the command fails or times out."""
+    print("+ " + " ".join(cmd), flush=True)
+    p = subprocess.Popen(cmd)
+    start = time.time()
+    try:
+        while True:
+            try:
+                rc = p.wait(timeout=commit_every)
+                break
+            except subprocess.TimeoutExpired:
+                if time.time() - start > timeout_s:
+                    p.kill()
+                    raise RuntimeError(f"command timed out after {timeout_s}s: {' '.join(cmd)}")
+                try:
+                    volume.commit()
+                except Exception as e:  # keep training; the final commit still runs
+                    print(f"[warn] periodic volume.commit failed: {e}", flush=True)
+    except BaseException:
+        if p.poll() is None:
+            p.kill()
+        raise
+    if rc != 0:
+        raise RuntimeError(f"command failed ({rc}): {' '.join(cmd)}")
+
+
+@app.function(image=image, volumes={VOL_MOUNT: volume}, timeout=3600, env=CACHE_ENV)
+def preflight():
+    import torch
+    import tiktoken
+    print(f"python={sys.version.split()[0]} torch={torch.__version__} tiktoken={tiktoken.__version__} "
+          f"cuda_available={torch.cuda.is_available()} cuda={torch.version.cuda}")
+    if torch.cuda.is_available():
+        print(f"gpu={torch.cuda.get_device_name(0)}")
+    volume.reload()
+    print(f"volume {VOL_NAME!r} mounted at {VOL_MOUNT}:", os.path.isdir(VOL_MOUNT))
+    return {"torch": str(torch.__version__), "cuda": torch.cuda.is_available()}
+
+
+def _column(csv_path, name):
+    import csv
+    with open(csv_path) as f:
+        return [int(r[name]) for r in csv.DictReader(f)]
+
+
+@app.function(image=image, volumes={VOL_MOUNT: volume}, gpu=GPU, timeout=5400, env=CACHE_ENV)
+def smoke(max_steps: int = 40):
+    # Run twice in a fresh folder: the second call must resume on the GPU, not start over.
+    run_dir = f"{VOL_MOUNT}/smoke/{int(time.time())}"
+    for n in (max_steps, max_steps + 20):
+        _run([sys.executable, "train.py", "--dataset", "shakespeare", "--tokenizer", "bytes",
+              "--max_steps", str(n), "--n_layer", "4", "--n_head", "4", "--n_embd", "128",
+              "--block_size", "128", "--batch_size", "8", "--grad_accum", "1", "--warmup", "5",
+              "--eval_every", "20", "--eval_iters", "2", "--sample_every", "40", "--sample_tokens", "60",
+              "--save_every", "20", "--log_every", "10", "--data_root", f"{VOL_MOUNT}/data",
+              "--checkpoint", f"{run_dir}/ck.pt", "--log_csv", f"{run_dir}/m.csv",
+              "--sample_dir", f"{run_dir}/samples"], 3600)
+        volume.commit()  # durable before the next run reads it
+        volume.reload()
+    assert os.path.exists(f"{run_dir}/ck.pt"), "checkpoint missing after commit+reload"
+    seen = _column(f"{run_dir}/m.csv", "step")
+    assert seen == sorted(set(seen)) and seen[-1] == max_steps + 20, f"resume did not continue: steps logged {seen}"
+    print("smoke OK: checkpoint committed, reloaded and resumed")
+    return {"checkpoint": f"{run_dir}/ck.pt"}
+
+
+@app.function(image=image, volumes={VOL_MOUNT: volume}, gpu=GPU, timeout=5400, env=CACHE_ENV)
+def bench(steps: int = 20):
+    _run([sys.executable, "train.py", "--bench", str(steps)], 3600)
+    volume.commit()
+    return {"bench_steps": steps}
+
+
+@app.function(image=image, volumes={VOL_MOUNT: volume}, gpu=GPU, timeout=86400, env=CACHE_ENV)
+def train(dataset: str = "tinystories", max_steps: int = 20000, time_budget_hours: float = 7.0,
+          batch_size: int = 8, grad_accum: int = 8):
+    run_dir = f"{VOL_MOUNT}/runs/gpt2"
+    _run([sys.executable, "train.py", "--dataset", dataset, "--max_steps", str(max_steps),
+          "--eval_every", "500", "--sample_every", "1000",
+          "--batch_size", str(batch_size), "--grad_accum", str(grad_accum),
+          "--time_budget_hours", str(time_budget_hours),
+          "--data_root", f"{VOL_MOUNT}/data", "--checkpoint", f"{run_dir}/ckpt.pt",
+          "--log_csv", f"{run_dir}/metrics.csv", "--sample_dir", f"{run_dir}/samples"],
+         int(time_budget_hours * 3600) + 1800)
+    volume.commit()
+    volume.reload()
+    assert os.path.exists(f"{run_dir}/ckpt.pt")
+    return {"checkpoint": f"{run_dir}/ckpt.pt", "metrics": f"{run_dir}/metrics.csv"}
+
+
+@app.function(image=image, volumes={VOL_MOUNT: volume}, gpu=GPU, timeout=7200, env=CACHE_ENV)
+def generate(checkpoint: str = f"{VOL_MOUNT}/runs/gpt2/ckpt.pt"):
+    volume.reload()
+    run_dir = os.path.dirname(checkpoint)
+    _run([sys.executable, "train.py", "--generate", "--checkpoint", checkpoint,
+          "--sample_dir", f"{run_dir}/samples"], 5400)
+    volume.commit()
+    return {"stories": f"{run_dir}/samples/temperatures.txt"}

@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies (CPU)
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy matplotlib transformers tiktoken
+
+      - name: Correctness checks (--test)
+        env:
+          REQUIRE_ALL_CHECKS: "1"  # a skipped check (missing transformers/tiktoken) fails CI
+        run: python train.py --test
+
+      - name: One-epoch training smoke test
+        run: |
+          python train.py --dataset shakespeare --tokenizer bytes --epochs 1 \
+            --n_layer 4 --n_head 4 --n_embd 128 --block_size 128 --batch_size 32 --grad_accum 1 \
+            --warmup 20 --eval_every 200 --eval_iters 5 --sample_every 0 \
+            --save_every 0 --log_every 100 --checkpoint ckpt.pt --log_csv metrics.csv
+
+      - name: Modal layer imports and signatures (starts nothing)
+        run: |
+          pip install modal
+          python - <<'PY'
+          import inspect
+          import sys
+          import modal_app
+          bad = []
+          for name in ("smoke", "bench", "train", "evaluate", "generate", "compare"):
+              fn = getattr(modal_app, name, None)
+              if fn is None:
+                  continue
+              for pname, prm in inspect.signature(fn._raw_f_).parameters.items():
+                  if prm.annotation is inspect.Parameter.empty:
+                      bad.append(f"{name}.{pname}")
+          assert not bad, f"unannotated Modal parameters (CLI would show ANY): {bad}"
+          assert not hasattr(modal_app, "main"), "kwargs-only main entrypoint must not return"
+          # preflight's return value is unpickled on the caller's machine, which has no torch installed
+          from unittest.mock import MagicMock
+          for dep in ("torch_fidelity", "torchvision", "tiktoken", "transformers", "bitsandbytes"):
+              sys.modules[dep] = MagicMock(__version__="0")
+          modal_app.volume = MagicMock()
+          out = modal_app.preflight._raw_f_()
+          odd = {k: type(v).__name__ for k, v in out.items() if type(v) not in (str, bool, int, float)}
+          assert not odd, f"preflight must return plain Python types, got {odd}"
+          print("modal_app OK")
+          PY

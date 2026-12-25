@@ -1,0 +1,6 @@
+torch
+numpy
+tiktoken
+matplotlib
+# optional: enables the HuggingFace parity check in `python train.py --test`
+transformers
