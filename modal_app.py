@@ -8,8 +8,8 @@ Modes:
     modal run modal_app.py::train --dataset tinystories --max-steps 20000 --time-budget-hours 7
     modal run modal_app.py::generate --checkpoint /vol/runs/gpt2/ckpt.pt
 
-Checkpoints are made durable with an explicit volume.commit() at checkpoint boundaries
-(the trainer exits cleanly at its time budget); readers call volume.reload() first.
+Checkpoints are made durable by committing the Volume
+every 5 minutes while a job runs and again when it ends; readers call volume.reload() first.
 TIKTOKEN_CACHE_DIR points into /vol/cache so the BPE vocab is not re-downloaded.
 """
 

@@ -95,8 +95,8 @@ The first TinyStories run downloads the 2.2 GB training file and tokenizes it on
 ## Modal runs
 
 `modal_app.py` is a thin execution layer around `train.py` (pinned image, local source packaged
-in, named Volume `gpt2-tinystories` mounted at `/vol`, explicit `volume.commit()` at checkpoint
-boundaries and `volume.reload()` before reads; `TIKTOKEN_CACHE_DIR` points into `/vol/cache`).
+in, named Volume `gpt2-tinystories` mounted at `/vol`, `volume.commit()` every 5 minutes and when the
+run ends, `volume.reload()` before reads; `TIKTOKEN_CACHE_DIR` points into `/vol/cache`).
 Install the CLI (`pip install modal`) and authenticate (`modal token new`), then:
 
 ```bash
