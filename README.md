@@ -41,7 +41,7 @@ flowchart TD
 
 **Compute and cost:** one NVIDIA L4 on Modal, about 12.2 hours of training, about $10 including CPU, memory and short test runs (billed, December 2026).
 
-20,000 steps (1.31B tokens) on TinyStories, one Modal L4, about 30k tokens per second. Final validation loss **0.991** (perplexity 2.70); final training loss 0.936.
+20,000 steps (1.31B tokens) on TinyStories, one Modal L4, about 30k tokens per second. Final validation loss **0.991** (perplexity 2.70); final training loss 0.936. The validation loss is the mean over 50 random batches of 8 x 1024 tokens (`--eval_iters 50`), about 0.4M of the 5.5M validation tokens, not a pass over the whole file; the training loss is the mean of the last 9 steps.
 
 ![Loss](figures/loss.png)
 

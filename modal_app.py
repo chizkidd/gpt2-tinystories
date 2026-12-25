@@ -1,4 +1,4 @@
-"""Modal execution layer for gpt2-tinystories — a thin wrapper around ``train.py``.
+"""Modal execution layer for gpt2-tinystories: a thin wrapper around ``train.py``.
 
 Modes:
 
