@@ -13,6 +13,7 @@ Production (cloud GPU), 64 sequences x 1024 tokens per step:
 import argparse
 import math
 import os
+import shutil
 import sys
 import time
 from contextlib import nullcontext
@@ -75,6 +76,9 @@ def build_parser():
     p.add_argument("--checkpoint", default="checkpoint.pt")
     p.add_argument("--save_every", type=int, default=1000)
     p.add_argument("--log_csv", default="metrics.csv")
+    p.add_argument("--mirror_dir", default="",
+                   help="copy the checkpoint and CSV here after every save (e.g. a Google Drive folder) and "
+                        "restore them from here when the local copies are missing, e.g. after a Colab disconnect")
     # runtime
     p.add_argument("--seed", type=int, default=1337)
     p.add_argument("--device", default="auto")
@@ -88,7 +92,9 @@ def build_parser():
     p.add_argument("--time_budget_hours", type=float, default=0.0,
                    help="Stop cleanly (checkpoint saved) after this much wall-clock time; 0 = no limit.")
     p.add_argument("--bench", type=int, default=0, help="Time N optimizer steps, print projected cost, exit.")
-    p.add_argument("--price_per_hour", type=float, default=1.10)
+    p.add_argument("--price_per_hour", type=float, default=0.82,
+                   help="$/h for --bench projections. 0.82 is the all-in rate of the TinyStories run on a Modal L4 "
+                        "(README: about $10 for 12.2 h incl. CPU, memory, tests); the L4 GPU alone lists at $0.74/h")
     p.add_argument("--test", action="store_true", default=False)
     return p
 
@@ -210,6 +216,33 @@ def maybe_resume(path, model, optimizer, data, scaler=None, args=None):
 # --------------------------------------------------------------------------- #
 # Training
 # --------------------------------------------------------------------------- #
+def _mirror_path(args, path):
+    return os.path.join(args.mirror_dir, os.path.basename(path))
+
+
+def mirror_save(args):
+    """Copy the checkpoint and CSV to --mirror_dir (via a temp file, so a cut-off copy never replaces a good one)."""
+    if not args.mirror_dir:
+        return
+    os.makedirs(args.mirror_dir, exist_ok=True)
+    for path in (args.checkpoint, args.log_csv):
+        if path and os.path.exists(path):
+            dest = _mirror_path(args, path)
+            shutil.copyfile(path, dest + ".tmp")
+            os.replace(dest + ".tmp", dest)
+
+
+def mirror_restore(args):
+    """Before resuming: bring back the checkpoint and CSV from --mirror_dir when the local ones are gone."""
+    if not args.mirror_dir:
+        return
+    for path in (args.checkpoint, args.log_csv):
+        if path and not os.path.exists(path) and os.path.exists(_mirror_path(args, path)):
+            os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+            shutil.copyfile(_mirror_path(args, path), path)
+            print(f"Restored {path} from {args.mirror_dir}")
+
+
 def resolve_max_steps(args, data):
     if args.max_steps is not None:
         return args.max_steps
@@ -221,6 +254,7 @@ def resolve_max_steps(args, data):
 
 
 def train(args):
+    mirror_restore(args)  # first: build_components skips --init_from when a checkpoint exists
     comp = build_components(args)
     model, optimizer, data = comp["model"], comp["optimizer"], comp["data"]
     device, dtype = comp["device"], comp["dtype"]
@@ -305,6 +339,7 @@ def train(args):
         out_of_time = args.time_budget_hours and (time.time() - t_start) / 3600 >= args.time_budget_hours
         if (args.save_every > 0 and (step + 1) % args.save_every == 0) or out_of_time:
             save_checkpoint(args.checkpoint, model, optimizer, step + 1, data, args, best_val, scaler)
+            mirror_save(args)
             t_log = time.time()  # neither must checkpoint wall time
         if out_of_time:
             print(f"Time budget of {args.time_budget_hours} h reached at step {step + 1}. "
@@ -315,6 +350,7 @@ def train(args):
                     "sampler": generate, "device": device, "args": args, "metrics": metrics}
 
     save_checkpoint(args.checkpoint, model, optimizer, max_steps, data, args, best_val, scaler)
+    mirror_save(args)
     if args.log_csv:
         utils.plot_metrics(args.log_csv, os.path.splitext(args.log_csv)[0] + ".png")
 
@@ -673,6 +709,20 @@ def run_tests():
             pass
     check("kv_cache_and_padding", kv_cache_and_padding)
 
+    # 4b. --mirror_dir: saves are copied there, and a run whose local files vanished resumes from the copy.
+    def mirror_dir_resume():
+        import tempfile
+        d = tempfile.mkdtemp()
+        base = dict(checkpoint=os.path.join(d, "local", "c.pt"), log_csv=os.path.join(d, "local", "m.csv"),
+                    mirror_dir=os.path.join(d, "drive"), save_every=2, eval_every=0, sample_every=0, warmup=1)
+        train(_test_args(max_steps=4, **base))
+        assert os.path.exists(os.path.join(d, "drive", "c.pt")) and os.path.exists(os.path.join(d, "drive", "m.csv"))
+        shutil.rmtree(os.path.join(d, "local"))  # the Colab VM was recycled
+        train(_test_args(max_steps=6, **base))
+        ck = torch.load(os.path.join(d, "drive", "c.pt"), map_location="cpu", weights_only=False)
+        assert ck["step"] == 6, f"expected to resume to step 6, got {ck['step']}"
+    check("mirror_dir_resume", mirror_dir_resume)
+
     # 6d. Indexed CUDA device strings ("cuda:0") enable the same paths as "cuda".
     def device_string_normalization():
         assert not isinstance(autocast_ctx("cuda:0", "bfloat16"), nullcontext)
@@ -721,6 +771,17 @@ def run_tests():
         ids = np.fromfile(tokenize_file_to_bin(txt, tok, os.path.join(d, "docs.bin")), dtype=np.uint16).tolist()
         assert ids == [97, 98, 256, 99, 100, 101, 256, 102, 256], ids
     check("eot_tokenization_tiktoken", eot_tokenization_tiktoken)
+
+    # 8b. write_docs_txt skips documents that contain the delimiter, so every document survives intact.
+    def write_docs_skips_eot():
+        import tempfile
+        from process import write_docs_txt, _iter_doc_batches
+        path = os.path.join(tempfile.mkdtemp(), "docs.txt")
+        assert write_docs_txt(["a = 1\n", "s = '<|endoftext|>'\n", "b = 2\n"], path) == (2, 1)
+        assert write_docs_txt(["c = 3\n"], path, append=True) == (1, 0)
+        docs = [d for batch in _iter_doc_batches(path) for d in batch]
+        assert docs == ["a = 1\n", "b = 2\n", "c = 3\n"], docs
+    check("write_docs_skips_eot", write_docs_skips_eot)
 
     # 9. Parity with the reference HuggingFace GPT-2 (same weights -> same logits).
     def hf_parity():
