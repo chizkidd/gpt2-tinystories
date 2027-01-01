@@ -783,6 +783,42 @@ def run_tests():
         assert docs == ["a = 1\n", "b = 2\n", "c = 3\n"], docs
     check("write_docs_skips_eot", write_docs_skips_eot)
 
+    # 8c. build_python_data: per-file hash split with no overlap, size/EOT filters, token budget, and
+    #     prepare_dataset("python_code") picks the files up from the cache with no download.
+    def python_data_builder():
+        import tempfile
+        import build_python_data as bpd
+        tok = Tokenizer("bytes")
+        docs = ["x = '<|endoftext|>'\n", "y = 1\n" * 50_000]  # first, so they are read before the budget stops it
+        docs += [f"def f{i}():\n    return {i}\n" * (1 + i % 3) for i in range(3000)]
+        root = tempfile.mkdtemp()
+        st = bpd.build(iter(docs), root, tok, train_tokens=40_000, val_tokens=2_000, val_every=10, batch_docs=50)
+        tr, va, dt = prepare_dataset(bpd.TAG, root, tok)
+        assert (tr, va) == bpd.bin_paths(root, tok) and not os.path.exists(tr + ".part")
+
+        def split_docs(path):
+            arr = np.fromfile(path, dtype=dt).tolist()
+            out, cur = [], []
+            for t in arr:
+                if t == tok.eot:
+                    out.append(bytes(cur).decode())
+                    cur = []
+                else:
+                    cur.append(t)
+            assert not cur, "every document must end with the end-of-text token"
+            return out
+
+        train_docs, val_docs = split_docs(tr), split_docs(va)
+        assert st["train_tokens"] == len(np.fromfile(tr, dtype=dt)) >= 40_000, st
+        assert st["val_tokens"] == len(np.fromfile(va, dtype=dt)) >= 2_000, st
+        assert len(train_docs) == st["train_files"] and len(val_docs) == st["val_files"], st
+        assert all(bpd.is_val(d, 10) for d in val_docs), "a non-val file reached validation"
+        assert not any(bpd.is_val(d, 10) for d in train_docs), "a val file reached training"
+        assert not set(train_docs) & set(val_docs), "train and val overlap"
+        assert set(train_docs) | set(val_docs) <= set(docs), "documents must come back unchanged"
+        assert st["skipped_eot"] == 1 and st["skipped_size"] == 1, st
+    check("python_data_builder", python_data_builder)
+
     # 9. Parity with the reference HuggingFace GPT-2 (same weights -> same logits).
     def hf_parity():
         try:
