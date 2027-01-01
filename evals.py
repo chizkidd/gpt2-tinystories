@@ -135,29 +135,37 @@ def _decode_val_docs(val_arr, tok):
 
 
 def _trim_prompt(lines_before_k, tok, max_tokens=900):
-    """Keep prompt <= max_tokens by dropping early lines from the front."""
-    prompt = "\n".join(lines_before_k) + "\n"
+    """Keep prompt <= max_tokens by dropping early lines from the front (no trailing newline,
+    so GPT-2's pre-tokenizer can merge the newline with the next line's indentation)."""
+    prompt = "\n".join(lines_before_k)
     if len(tok.encode(prompt)) <= max_tokens:
         return prompt
     lo, hi = 0, len(lines_before_k) - 1
     while lo < hi:
         mid = (lo + hi) // 2
-        cand = "\n".join(lines_before_k[mid:]) + "\n"
+        cand = "\n".join(lines_before_k[mid:])
         if len(tok.encode(cand)) <= max_tokens:
             hi = mid
         else:
             lo = mid + 1
-    prompt = "\n".join(lines_before_k[lo:]) + "\n"
+    prompt = "\n".join(lines_before_k[lo:])
     ids = tok.encode(prompt)
     if len(ids) > max_tokens:
         prompt = tok.decode(ids[-max_tokens:])
     return prompt
 
 
+def _next_line(cont):
+    """Extract the first complete line after a leading newline; None if the model kept writing."""
+    if not cont.startswith("\n"):
+        return None
+    return cont[1:].split("\n", 1)[0]
+
+
 def sample_nextline_prompts(val_arr, tok, n=500, seed=0, max_prompt_tokens=900):
     """Sample N reproducible (prompt, target) pairs from val files with >= 25 lines."""
     docs = _decode_val_docs(val_arr, tok)
-    eligible = [d.splitlines() for d in docs if len(d.splitlines()) >= 25]
+    eligible = [lines for d in docs if len((lines := d.split("\n"))) >= 25]
     if not eligible:
         return []
 
@@ -209,25 +217,26 @@ def nextline_eval(model, tok, val_arr, device, ctx, n=500, batch_size=16, max_ne
     for i in range(0, len(prompts), batch_size):
         chunk = prompts[i:i + batch_size]
         with ctx:
-            preds.extend(generate_batch(
+            conts = generate_batch(
                 model, tok, chunk,
                 max_new_tokens=max_new_tokens,
                 temperature=0.0,
                 top_k=None,
-                stop=["\n"],
+                stop=None,
                 device=device,
                 seed=0,
-            ))
+            )
+            preds.extend(_next_line(c) for c in conts)
 
-    strict_hits = sum(p.rstrip() == t.rstrip() for p, t in zip(preds, targets))
-    norm_hits = sum(p.strip() == t.strip() for p, t in zip(preds, targets))
+    strict_hits = sum(p is not None and p.rstrip() == t.rstrip() for p, t in zip(preds, targets))
+    norm_hits = sum(p is not None and p.strip() == t.strip() for p, t in zip(preds, targets))
     total = len(targets)
     strict_pct = 100.0 * strict_hits / total
     norm_pct = 100.0 * norm_hits / total
 
     print(f"\nNext-line examples (showing {min(3, total)} of {total}):")
     for idx in range(min(3, total)):
-        tail = "\n".join(prompts[idx].splitlines()[-3:])
+        tail = "\n".join(prompts[idx].split("\n")[-3:])
         print(f"--- Example {idx + 1} ---")
         print(f"prompt tail:\n{tail}")
         print(f"target: {targets[idx]!r}")

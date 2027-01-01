@@ -98,7 +98,7 @@ The first TinyStories run downloads the 2.2 GB training file and tokenizes it on
 
 - **LM val loss / perplexity**: evaluated via `train.evaluate` (fixed seed `12345`, default `batch_size=8`, `eval_iters=50`), directly comparable to the training CSV's `val_loss`.
 - **Wikitext-103 val loss** (`--wikitext_txt`): checks general-English forgetting on `wikitext-103-raw-v1` validation articles (auto-prepared if the file does not exist yet).
-- **Next-line exact match** (`--nextline_n`, runs when `--dataset python_code`): greedy completion (`max_new_tokens=48`, stopped at `\n`) on 500 reproducible held-out Python prompts, scored both strict (indentation counts) and whitespace-normalized.
+- **Next-line exact match** (`--nextline_n`, runs when `--dataset python_code`): greedy completion (`max_new_tokens=48`, prompts end before `\n` so GPT-2 can merge `\n` with indentation) on 500 reproducible held-out Python prompts, scored both strict (indentation counts) and whitespace-normalized.
 
 ```bash
 # quick smoke check against base GPT-2

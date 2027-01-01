@@ -147,7 +147,17 @@ def autocast_ctx(device, dtype):
 
 @torch.no_grad()
 def evaluate(model, data, batch_size, eval_iters, ctx):
+    """Mean loss over ``eval_iters`` fixed batches per split. The model's training mode is restored
+    afterwards (like sample_tokens), so evaluating an eval-mode model never switches dropout on."""
+    was_training = model.training
     model.eval()
+    try:
+        return _evaluate(model, data, batch_size, eval_iters, ctx)
+    finally:
+        model.train(was_training)
+
+
+def _evaluate(model, data, batch_size, eval_iters, ctx):
     out = {}
     data.eval_gen.manual_seed(12345)  # same eval batches every time, independent of the training stream
     for split in ("train", "val"):
@@ -161,7 +171,6 @@ def evaluate(model, data, batch_size, eval_iters, ctx):
                 _, loss = model(x, y)
             losses[i] = loss.item()
         out[split] = losses.mean().item()
-    model.train()
     return out
 
 
@@ -941,6 +950,12 @@ def run_tests():
         before = data.gen.get_state().clone()
         evaluate(model, data, 4, 2, nullcontext())
         assert torch.equal(before, data.gen.get_state()), "evaluate() must not advance the training generator"
+        model.eval()
+        evaluate(model, data, 4, 2, nullcontext())
+        assert not model.training, "evaluate() must leave an eval-mode model in eval mode"
+        model.train()
+        evaluate(model, data, 4, 2, nullcontext())
+        assert model.training, "evaluate() must put a training model back in train mode"
         a = build_parser().parse_args(["--no-bias"])
         assert a.bias is False and build_parser().parse_args([]).bias is True
         class _R(io.BytesIO):
