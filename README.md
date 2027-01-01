@@ -10,7 +10,7 @@ GPT‑2 small (124M parameters): decoder‑only transformer with causal attentio
 | Architecture | 12 layers, 12 heads, 768 dims, 1024 context, vocab 50,257, 124.4M parameters in total; the script prints **123.7M**, which leaves out the position embeddings | GPT-2 small (the released "124M" model; the paper's table says 117M) |
 | Blocks | pre-LayerNorm, extra LayerNorm after the last block, **tanh-approximate GELU**, biases everywhere | Sec. 2.3 and the released code |
 | Init | N(0, 0.02), positions N(0, 0.01), residual projections scaled by 1/sqrt(2 * n_layer) | released code; residual scaling from Sec. 2.3 |
-| Tokenizer | GPT-2 byte-level BPE (`tiktoken`); `<|endoftext|>` in the corpus becomes the real end-of-text token (id 50256) | Sec. 2.2 |
+| Tokenizer | GPT-2 byte-level BPE (`tiktoken`); `<\|endoftext\|>` in the corpus becomes the real end-of-text token (id 50256) | Sec. 2.2 |
 | Parity | `python train.py --test` loads the same random weights into HuggingFace `GPT2LMHeadModel` and requires matching logits (atol 2e-5, rtol 1e-4) | released implementation |
 | Optimizer | AdamW (0.9, 0.95), weight decay 0.1 on matrices only, clip 1.0, 500-step warmup then cosine to 10% | the GPT-3 / nanoGPT recipe (the GPT-2 paper does not list a schedule) |
 
@@ -39,9 +39,9 @@ flowchart TD
 
 ## Results
 
-**Compute and cost:** one NVIDIA L4 on Modal, about 12.2 hours of training, about $10 including CPU, memory and short test runs (billed, December 2026).
+- **Compute and cost:** one NVIDIA L4 on Modal, about 12.2 hours of training, about $10 including CPU, memory and short test runs (billed, December 2026).
 
-20,000 steps (1.31B tokens) on TinyStories, one Modal L4, about 30k tokens per second. Final validation loss **0.991** (perplexity 2.70); final training loss 0.936. The validation loss is the mean over 50 random batches of 8 x 1024 tokens (`--eval_iters 50`), about 0.4M of the 5.5M validation tokens, not a pass over the whole file; the training loss is the mean of the last 9 steps.
+- 20,000 steps (1.31B tokens) on TinyStories, one Modal L4, about 30k tokens per second. Final validation loss **0.991** (perplexity 2.70); final training loss 0.936. The validation loss is the mean over 50 random batches of 8 x 1024 tokens (`--eval_iters 50`), about 0.4M of the 5.5M validation tokens, not a pass over the whole file; the training loss is the mean of the last 9 steps.
 
 ![Loss](figures/loss.png)
 
@@ -92,6 +92,25 @@ Stories at several temperatures from a trained checkpoint: `python train.py --ge
 
 The first TinyStories run downloads the 2.2 GB training file and tokenizes it once (a few minutes, cached as `.bin`). Re-running the same command resumes from the checkpoint.
 
+## Evaluation
+
+`evals.py` evaluates either the untouched Hugging Face GPT-2 124M base model or a trained checkpoint on identical batches and prompts, writing a JSON report to `results/eval_<name>.json`:
+
+- **LM val loss / perplexity**: evaluated via `train.evaluate` (fixed seed `12345`, default `batch_size=8`, `eval_iters=50`), directly comparable to the training CSV's `val_loss`.
+- **Wikitext-103 val loss** (`--wikitext_txt`): checks general-English forgetting on `wikitext-103-raw-v1` validation articles (auto-prepared if the file does not exist yet).
+- **Next-line exact match** (`--nextline_n`, runs when `--dataset python_code`): greedy completion (`max_new_tokens=48`, stopped at `\n`) on 500 reproducible held-out Python prompts, scored both strict (indentation counts) and whitespace-normalized.
+
+```bash
+# quick smoke check against base GPT-2
+python evals.py --dataset shakespeare
+
+# full base numbers on python_code + wikitext
+python evals.py --dataset python_code --wikitext_txt wikitext_val.txt
+
+# evaluate a trained checkpoint on the exact same batches and prompts
+python evals.py --checkpoint runs/py/ckpt.pt --dataset python_code --wikitext_txt wikitext_val.txt
+```
+
 ## Modal runs
 
 `modal_app.py` is a thin execution layer around `train.py` (pinned image, local source packaged
@@ -115,6 +134,7 @@ Checkpoints, samples, metrics and data caches live under `/vol`.
 ```text
 gpt2-tinystories/
 ├── train.py          # CLI, training loop, checkpoint/resume, eval, --bench, --test
+├── evals.py          # before/after evaluation: LM loss/perplexity, wikitext forgetting, next-line exact match
 ├── modal_app.py      # Modal execution layer: preflight / smoke / bench / train / generate
 ├── model.py          # GPT-2 decoder: causal attention, learned positions, weight-tied LM head
 ├── process.py        # tokenizer (GPT-2 BPE, or `--tokenizer bytes` for offline tests) + streaming dataset download/tokenization

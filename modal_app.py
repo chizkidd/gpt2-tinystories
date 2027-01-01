@@ -42,7 +42,7 @@ image = (
     .pip_install("torch==2.6.0", index_url="https://download.pytorch.org/whl/cu124")
     .pip_install("numpy", "tiktoken", "matplotlib", "transformers", "datasets")
     .env({"GIT_SHA": _git_sha()})
-    .add_local_python_source("train", "model", "process", "sampler", "utils", "build_python_data")
+    .add_local_python_source("train", "model", "process", "sampler", "utils", "build_python_data", "evals")
 )
  
 CACHE_ENV = {
