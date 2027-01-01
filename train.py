@@ -646,6 +646,33 @@ def run_tests():
         assert truncate_at("abc", None) == "abc"
     check("stop_handling", stop_handling)
 
+    # 6e. KV cache and left padding change speed only: greedy tokens match uncached sampling of each prompt
+    #     alone, including past block_size (16 here), where the cache gives way to window recompute.
+    def kv_cache_and_padding():
+        from sampler import pad_left, sample_tokens
+        torch.manual_seed(0)
+        m = GPT(GPTConfig(vocab_size=64, block_size=16, n_layer=2, n_head=2, n_embd=32)).eval()
+        p = torch.tensor([[3, 1, 4, 1, 5]])
+        slow = sample_tokens(m, p, 20, temperature=0.0, use_cache=False)
+        fast = sample_tokens(m, p, 20, temperature=0.0)
+        assert torch.equal(slow, fast), f"cache changed the tokens:\n{slow}\n{fast}"
+        prompts = [[7, 8, 9], [1, 2, 3, 4, 5, 6, 7, 8, 9], [5]]
+        idx, mask = pad_left(prompts, 0)
+        batch = sample_tokens(m, idx, 12, temperature=0.0, attention_mask=mask)
+        for row, pr in zip(batch, prompts):
+            alone = sample_tokens(m, torch.tensor([pr]), 12, temperature=0.0, use_cache=False)[0]
+            assert torch.equal(row[idx.size(1):], alone[len(pr):]), f"padding changed prompt {pr}"
+        full, _ = m(idx[1:2], full_logits=True)
+        pos = torch.arange(idx.size(1))[None]
+        last, _ = m.forward_cached(idx[1:2], pos, mask[1:2].bool())
+        assert torch.allclose(full[:, -1], last, atol=1e-5), "prefill logits must match the plain forward"
+        try:
+            sample_tokens(m, idx, 2, attention_mask=mask, use_cache=False)
+            raise AssertionError("padding without the cache must raise")
+        except ValueError:
+            pass
+    check("kv_cache_and_padding", kv_cache_and_padding)
+
     # 6d. Indexed CUDA device strings ("cuda:0") enable the same paths as "cuda".
     def device_string_normalization():
         assert not isinstance(autocast_ctx("cuda:0", "bfloat16"), nullcontext)
@@ -781,6 +808,16 @@ def run_tests():
             fb, _ = mine(x, full_logits=True)
             assert fa.shape == (2, 16, 96) and torch.allclose(fa, fb, atol=2e-5, rtol=1e-4)
             assert mine(x)[0].shape == (2, 1, 96) and base(x)[0].shape == (2, 1, 96)
+            from sampler import pad_left, sample_tokens
+            p = torch.randint(0, 96, (1, 5))
+            assert torch.equal(sample_tokens(base, p, 14, temperature=0.0, use_cache=False),
+                               sample_tokens(base, p, 14, temperature=0.0)), "HF cache changed the tokens"
+            prompts = [[7, 8, 9], [1, 2, 3, 4, 5, 6, 7]]
+            idx, mask = pad_left(prompts, 0)
+            batch = sample_tokens(base, idx, 6, temperature=0.0, attention_mask=mask)
+            for row, pr in zip(batch, prompts):
+                alone = sample_tokens(base, torch.tensor([pr]), 6, temperature=0.0, use_cache=False)[0]
+                assert torch.equal(row[idx.size(1):], alone[len(pr):]), f"HF padding changed prompt {pr}"
     check("hf_adapter_matches", hf_adapter_matches)
 
     # 10. Generation: the sampling RNG must live on the model's device (this crashed on CUDA before).

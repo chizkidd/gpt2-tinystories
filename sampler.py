@@ -5,7 +5,7 @@ from torch.nn import functional as F
 
 @torch.no_grad()
 def sample_tokens(model, idx, max_new_tokens, temperature=1.0, top_k=None,
-                  top_p=None, generator=None, stop_token=None):
+                  top_p=None, generator=None, stop_token=None, attention_mask=None, use_cache=True):
     """Continue the (B, T) token tensor `idx` by `max_new_tokens` steps.
 
     ``top_k <= 0`` disables top-k filtering (never passed to ``torch.topk``). The model's
@@ -14,17 +14,42 @@ def sample_tokens(model, idx, max_new_tokens, temperature=1.0, top_k=None,
 
     ``stop_token`` (e.g. the end-of-text id): a row that emits it is finished and is padded with
     it from then on; generation ends early once every row is finished.
-    No KV cache: every step re-runs the model on the whole (cropped) context.
+
+    KV cache: when the model has ``forward_cached`` (GPT and HFGPT2 do) and ``use_cache`` is True, the
+    prompt is run once (prefill) and each later step feeds only the newest token. Once the sequence
+    outgrows ``block_size`` the absolute positions would have to shift, so from then on every step
+    recomputes the last ``block_size`` tokens, exactly like uncached sampling.
+
+    ``attention_mask``: (B, T) with 1 for real tokens and 0 for LEFT padding (see ``pad_left``), so
+    prompts of different lengths can share a batch. Positions count real tokens only. Needs the cache path.
     """
     block_size = model.cfg.block_size
+    cached = use_cache and hasattr(model, "forward_cached")
+    if attention_mask is not None and not cached:
+        raise ValueError("attention_mask (padded prompts) needs a model with forward_cached and use_cache=True")
+    valid = attention_mask.bool() if attention_mask is not None else torch.ones_like(idx, dtype=torch.bool)
     was_training = model.training
     done = torch.zeros(idx.size(0), dtype=torch.bool, device=idx.device) if stop_token is not None else None
+    past = None
     model.eval()
     try:
         for _ in range(max_new_tokens):
-            idx_cond = idx if idx.size(1) <= block_size else idx[:, -block_size:]
-            logits, _ = model(idx_cond)
-            logits = logits[:, -1, :]
+            if not cached:
+                idx_cond = idx if idx.size(1) <= block_size else idx[:, -block_size:]
+                logits, _ = model(idx_cond)
+                logits = logits[:, -1, :]
+            elif past is not None and idx.size(1) <= block_size:
+                # decode: feed only the newest token; its position is the number of real tokens before it
+                pos = valid[:, :-1].sum(dim=1, keepdim=True)
+                logits, past = model.forward_cached(idx[:, -1:], pos, valid, past)
+            else:
+                # prefill: the prompt, or the last block_size tokens once the sequence is longer than that
+                w_idx, w_valid = idx[:, -block_size:], valid[:, -block_size:]
+                pos = (w_valid.long().cumsum(dim=1) - 1).clamp(min=0)
+                logits, past = model.forward_cached(w_idx, pos, w_valid, None)
+                if idx.size(1) >= block_size:
+                    past = None  # the window slides every step from here, so nothing can be reused
+            logits = logits.float()
 
             if temperature == 0.0:
                 next_id = torch.argmax(logits, dim=-1, keepdim=True)
@@ -48,11 +73,24 @@ def sample_tokens(model, idx, max_new_tokens, temperature=1.0, top_k=None,
                 next_id = next_id.masked_fill(done.unsqueeze(1), stop_token)  # finished rows stay finished
                 done |= next_id.squeeze(1) == stop_token
             idx = torch.cat((idx, next_id), dim=1)
+            valid = torch.cat((valid, torch.ones_like(next_id, dtype=torch.bool)), dim=1)
             if done is not None and bool(done.all()):
                 break
     finally:
         model.train(was_training)
     return idx
+
+
+def pad_left(seqs, pad_id, device="cpu"):
+    """Left-pad lists of token ids into (idx, attention_mask) tensors for batched generation."""
+    n = max(len(s) for s in seqs)
+    idx = torch.full((len(seqs), n), pad_id, dtype=torch.long)
+    mask = torch.zeros((len(seqs), n), dtype=torch.long)
+    for i, s in enumerate(seqs):
+        if s:
+            idx[i, n - len(s):] = torch.tensor(s, dtype=torch.long)
+            mask[i, n - len(s):] = 1
+    return idx.to(device), mask.to(device)
 
 
 def make_generator(seed, device):
@@ -87,3 +125,15 @@ def generate(model, tokenizer, prompt, max_new_tokens=200, temperature=0.8,
         head = tokenizer.decode(ids)
         text = truncate_at(text, stop, len(head) if text.startswith(head) else 0)
     return text
+
+
+@torch.no_grad()
+def generate_batch(model, tokenizer, prompts, max_new_tokens=200, temperature=0.8, top_k=200,
+                   top_p=None, device="cpu", seed=None, stop=None, stop_token=None):
+    """Generate for several prompts at once (left-padded, KV cache). Returns only the continuations,
+    each cut at the first ``stop`` string. Rows pick their own samples from one shared RNG stream."""
+    gen = make_generator(seed, device) if seed is not None else None
+    ids = [tokenizer.encode(p) if p else [tokenizer.eot] for p in prompts]
+    idx, mask = pad_left(ids, tokenizer.eot, device)
+    out = sample_tokens(model, idx, max_new_tokens, temperature, top_k, top_p, gen, stop_token, attention_mask=mask)
+    return [truncate_at(tokenizer.decode(row[idx.size(1):].tolist()), stop) for row in out]

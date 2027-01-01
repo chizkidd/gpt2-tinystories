@@ -60,6 +60,25 @@ class CausalSelfAttention(nn.Module):
         y = y.transpose(1, 2).contiguous().view(B, T, C)
         return self.resid_dropout(self.c_proj(y))
 
+    def forward_cached(self, x, past, mask):
+        """Inference with a KV cache. ``past``: this layer's (k, v) from earlier steps or None; ``mask``:
+        (B, 1, Tq, Tk) bool, True where a query may attend. Returns the output and the (k, v) to keep."""
+        B, T, C = x.size()
+        q, k, v = self.c_attn(x).split(self.n_embd, dim=2)
+        k = k.view(B, T, self.n_head, C // self.n_head).transpose(1, 2)
+        q = q.view(B, T, self.n_head, C // self.n_head).transpose(1, 2)
+        v = v.view(B, T, self.n_head, C // self.n_head).transpose(1, 2)
+        if past is not None:
+            k = torch.cat((past[0], k), dim=2)
+            v = torch.cat((past[1], v), dim=2)
+        if self.flash:
+            y = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+        else:
+            att = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(k.size(-1)))
+            y = F.softmax(att.masked_fill(~mask, float("-inf")), dim=-1) @ v
+        y = y.transpose(1, 2).contiguous().view(B, T, C)
+        return self.c_proj(y), (k, v)
+
 
 class MLP(nn.Module):
     def __init__(self, cfg):
@@ -84,6 +103,12 @@ class Block(nn.Module):
         x = x + self.attn(self.ln_1(x))
         x = x + self.mlp(self.ln_2(x))
         return x
+
+    def forward_cached(self, x, past, mask):
+        a, kv = self.attn.forward_cached(self.ln_1(x), past, mask)
+        x = x + a
+        x = x + self.mlp(self.ln_2(x))
+        return x, kv
 
 
 class GPT(nn.Module):
@@ -139,6 +164,28 @@ class GPT(nn.Module):
             logits = self.lm_head(x if full_logits else x[:, [-1], :])  # last position only, unless asked
             loss = None
         return logits, loss
+
+    @torch.no_grad()
+    def forward_cached(self, idx, pos, valid, past=None):
+        """One inference step with a KV cache (eval only, no dropout).
+
+        idx:   (B, Tq) new tokens (the whole prompt at prefill, one token per row at decode)
+        pos:   (B, Tq) their positions, counted over real tokens only, so left padding does not shift them
+        valid: (B, Tk) bool for every key, cached plus new; False marks left padding
+        past:  per-layer list of (k, v) from the previous step, or None at prefill
+        Returns (last-position logits (B, vocab), new per-layer cache).
+        """
+        Tq, Tk = idx.size(1), valid.size(1)
+        x = self.transformer.wte(idx) + self.transformer.wpe(pos)
+        qi = torch.arange(Tk - Tq, Tk, device=idx.device)[:, None]  # key index of each query
+        kj = torch.arange(Tk, device=idx.device)[None, :]
+        # causal and not padding; a query always sees itself, so padded query rows stay finite (their output is unused)
+        mask = ((kj <= qi)[None, None] & valid[:, None, None, :]) | (kj == qi)[None, None]
+        present = []
+        for i, block in enumerate(self.transformer.h):
+            x, kv = block.forward_cached(x, None if past is None else past[i], mask)
+            present.append(kv)
+        return self.lm_head(self.transformer.ln_f(x[:, -1, :])), present
 
     def configure_optimizers(self, weight_decay, lr, betas, device):
         params = {n: p for n, p in self.named_parameters() if p.requires_grad}
@@ -207,3 +254,11 @@ class HFGPT2(nn.Module):
             loss = F.cross_entropy(logits.view(-1, logits.size(-1)), targets.view(-1), ignore_index=-1)
             return logits, loss
         return (logits if full_logits else logits[:, [-1], :]), None
+
+    @torch.no_grad()
+    def forward_cached(self, idx, pos, valid, past=None):
+        """Same contract as GPT.forward_cached, using Hugging Face's own cache (kept opaque)."""
+        # transformers renamed past_key_values to cache (5.x); use whichever this version has
+        key = "cache" if "cache" in inspect.signature(self.hf.forward).parameters else "past_key_values"
+        out = self.hf(input_ids=idx, position_ids=pos, attention_mask=valid.long(), use_cache=True, **{key: past})
+        return out.logits[:, -1, :], out[key]
