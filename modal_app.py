@@ -2,8 +2,8 @@
 
 Modes:
 
-    modal run modal_app.py::preflight                                # no GPU: imports, versions, volume
-    modal run modal_app.py::smoke                       # tiny train + commit/reload check
+    modal run modal_app.py::preflight                    # no GPU: imports, versions, volume
+    modal run modal_app.py::smoke                        # tiny train + commit/reload check
     modal run modal_app.py::bench --steps 20             # measured tok/s and projected cost
     modal run modal_app.py::train --dataset tinystories --max-steps 20000 --time-budget-hours 7
     modal run modal_app.py::generate --checkpoint /vol/runs/gpt2/ckpt.pt
@@ -39,7 +39,7 @@ volume = modal.Volume.from_name(VOL_NAME, create_if_missing=True)
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .pip_install("torch==2.6.0", index_url="https://download.pytorch.org/whl/cu124")
-    .pip_install("numpy", "tiktoken", "matplotlib")
+    .pip_install("numpy", "tiktoken", "matplotlib", "transformers")
     .env({"GIT_SHA": _git_sha()})
     .add_local_python_source("train", "model", "process", "sampler", "utils")
 )
@@ -127,15 +127,21 @@ def bench(steps: int = 20):
 
 @app.function(image=image, volumes={VOL_MOUNT: volume}, gpu=GPU, timeout=86400, env=CACHE_ENV)
 def train(dataset: str = "tinystories", max_steps: int = 20000, time_budget_hours: float = 7.0,
-          batch_size: int = 8, grad_accum: int = 8):
-    run_dir = f"{VOL_MOUNT}/runs/gpt2"
-    _run([sys.executable, "train.py", "--dataset", dataset, "--max_steps", str(max_steps),
-          "--eval_every", "500", "--sample_every", "1000",
-          "--batch_size", str(batch_size), "--grad_accum", str(grad_accum),
-          "--time_budget_hours", str(time_budget_hours),
-          "--data_root", f"{VOL_MOUNT}/data", "--checkpoint", f"{run_dir}/ckpt.pt",
-          "--log_csv", f"{run_dir}/metrics.csv", "--sample_dir", f"{run_dir}/samples"],
-         int(time_budget_hours * 3600) + 1800)
+          batch_size: int = 8, grad_accum: int = 8, run_name: str = "gpt2", lr: float = 6e-4,
+          min_lr: float = 6e-5, warmup: int = 500, init_from: str = "", val_fraction: float = 0.1):
+    # One folder per run_name: a checkpoint in it is resumed, so never reuse a name for a new experiment.
+    run_dir = f"{VOL_MOUNT}/runs/{run_name}"
+    cmd = [sys.executable, "train.py", "--dataset", dataset, "--max_steps", str(max_steps),
+           "--eval_every", "500", "--sample_every", "1000",
+           "--batch_size", str(batch_size), "--grad_accum", str(grad_accum),
+           "--lr", str(lr), "--min_lr", str(min_lr), "--warmup", str(warmup),
+           "--val_fraction", str(val_fraction),
+           "--time_budget_hours", str(time_budget_hours),
+           "--data_root", f"{VOL_MOUNT}/data", "--checkpoint", f"{run_dir}/ckpt.pt",
+           "--log_csv", f"{run_dir}/metrics.csv", "--sample_dir", f"{run_dir}/samples"]
+    if init_from:
+        cmd += ["--init_from", init_from]
+    _run(cmd, int(time_budget_hours * 3600) + 1800)
     volume.commit()
     volume.reload()
     assert os.path.exists(f"{run_dir}/ckpt.pt")

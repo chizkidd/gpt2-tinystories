@@ -21,7 +21,7 @@ import numpy as np
 import torch
 
 import utils
-from model import GPT, GPTConfig
+from model import GPT, GPTConfig, load_hf_gpt2
 from process import EOT_STR, Tokenizer, TokenData, make_synthetic, prepare_dataset, tokenize_file_to_bin
 from sampler import generate
 
@@ -35,6 +35,10 @@ def build_parser():
     p.add_argument("--dataset", default="tinystories",
                    help="tinystories | shakespeare | synthetic | path to a .txt file")
     p.add_argument("--data_root", default=None, help="cache dir (auto: Colab/Kaggle/./data)")
+    p.add_argument("--val_fraction", type=float, default=0.1,
+                   help="share of the tokens, taken from the END of the file, held out for validation")
+    p.add_argument("--init_from", default="",
+                   help='start from Hugging Face GPT-2 weights ("gpt2" or a local folder); ignored when a checkpoint exists')
     p.add_argument("--tokenizer", default="gpt2", choices=["gpt2", "bytes"])
     p.add_argument("--vocab_size", type=int, default=None, help="override (mainly for synthetic)")
     # model
@@ -108,12 +112,15 @@ def build_components(args):
         tokenizer = Tokenizer(args.tokenizer)
         vocab = args.vocab_size or tokenizer.vocab_size
         root = utils.auto_data_root(args.data_root)
-        train_bin, val_bin, dt = prepare_dataset(args.dataset, root, tokenizer)
+        train_bin, val_bin, dt = prepare_dataset(args.dataset, root, tokenizer, val_fraction=args.val_fraction)
         data = TokenData(train_bin, val_bin, dt, args.block_size, device, seed=args.seed)
 
     cfg = GPTConfig(vocab_size=vocab, block_size=args.block_size, n_layer=args.n_layer,
                     n_head=args.n_head, n_embd=args.n_embd, dropout=args.dropout, bias=args.bias)
     model = GPT(cfg).to(device)
+    if args.init_from and not (args.checkpoint and os.path.exists(args.checkpoint)):
+        load_hf_gpt2(model, args.init_from)  # before any resume, so a checkpoint always wins
+        print(f"Initialized from Hugging Face weights: {args.init_from}")
     if args.compile and hasattr(torch, "compile"):
         model = torch.compile(model)
     optimizer = model.configure_optimizers(args.weight_decay, args.lr,
@@ -175,7 +182,7 @@ def save_checkpoint(path, model, optimizer, step, data, args, best_val, scaler=N
     os.replace(tmp, path)  # atomic: a preempted container never leaves a corrupt checkpoint
 
 
-def maybe_resume(path, model, optimizer, data, scaler=None):
+def maybe_resume(path, model, optimizer, data, scaler=None, args=None):
     if not path or not os.path.exists(path):
         return 0, float("inf")
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
@@ -190,6 +197,13 @@ def maybe_resume(path, model, optimizer, data, scaler=None):
     if scaler is not None and ckpt.get("scaler") is not None:
         scaler.load_state_dict(ckpt["scaler"])
     print(f"Resumed from {path} at step {ckpt['step']}")
+    if args is not None:  # a new run that reuses an old --checkpoint path silently continues the old one
+        old = ckpt.get("args") or {}
+        diff = {k: (old[k], getattr(args, k)) for k in ("lr", "min_lr", "warmup", "dataset", "init_from")
+                if k in old and old[k] != getattr(args, k, old[k])}
+        if diff:
+            print(f"WARNING: this checkpoint was written with different settings (saved, now): {diff}. "
+                  f"If this is a new run, use a new --checkpoint and --log_csv.")
     return ckpt["step"], ckpt.get("best_val", float("inf"))
 
 
@@ -216,8 +230,13 @@ def train(args):
     if len(data.bins["train"]) <= data.block_size + 1:
         raise ValueError(f"train split too short: {len(data.bins['train'])} tokens <= block_size+1 "
                          f"({data.block_size + 1}); provide a larger dataset or a smaller --block_size")
-    start_step, best_val = maybe_resume(args.checkpoint, model, optimizer, data, scaler)
+    start_step, best_val = maybe_resume(args.checkpoint, model, optimizer, data, scaler, args)
     max_steps = resolve_max_steps(args, data)
+    drawn = max_steps * args.batch_size * args.block_size * args.grad_accum
+    have = len(data.bins["train"])
+    passes = drawn / max(have, 1)
+    print(f"Training draws {drawn / 1e6:.0f}M tokens from a {have / 1e6:.0f}M-token train file ({passes:.2f} passes). "
+          f"Batches are random windows with replacement, so about {100 * (1 - math.exp(-passes)):.0f}% of the file is seen at least once.")
     print(f"Model params: {_raw(model).get_num_params()/1e6:.1f}M | device={device} "
           f"dtype={dtype} | steps {start_step}->{max_steps}")
 
@@ -675,6 +694,37 @@ def run_tests():
             theirs = ref(x).logits
         assert torch.allclose(ours, theirs, atol=2e-5, rtol=1e-4), f"max diff {(ours - theirs).abs().max():.2e}"
     check("hf_gpt2_parity", hf_parity)
+
+    # 9b. The reverse direction: random HF weights saved to a folder, loaded with load_hf_gpt2 -> identical logits.
+    def hf_load_parity():
+        import tempfile
+        try:
+            from transformers import GPT2Config, GPT2LMHeadModel
+        except Exception:
+            raise _Skip("transformers not installed")
+        torch.manual_seed(1)
+        ref = GPT2LMHeadModel(GPT2Config(vocab_size=96, n_positions=16, n_embd=64, n_layer=2, n_head=2,
+                                         resid_pdrop=0.0, embd_pdrop=0.0, attn_pdrop=0.0,
+                                         activation_function="gelu_new")).eval()
+        with torch.no_grad():
+            for p in ref.parameters():
+                p.normal_(0, 0.3)
+        folder = tempfile.mkdtemp()
+        ref.save_pretrained(folder)
+        mine = GPT(GPTConfig(vocab_size=96, block_size=16, n_layer=2, n_head=2, n_embd=64, dropout=0.0)).eval()
+        load_hf_gpt2(mine, folder)
+        x = torch.randint(0, 96, (2, 16))
+        with torch.no_grad():
+            ours = mine.lm_head(mine.transformer.ln_f(_hidden(mine, x)))
+            theirs = ref(x).logits
+        assert torch.allclose(ours, theirs, atol=2e-5, rtol=1e-4), f"max diff {(ours - theirs).abs().max():.2e}"
+        bad = GPT(GPTConfig(vocab_size=96, block_size=16, n_layer=3, n_head=2, n_embd=64))
+        try:
+            load_hf_gpt2(bad, folder)
+            raise AssertionError("a shape mismatch must raise")
+        except ValueError:
+            pass
+    check("hf_load_parity", hf_load_parity)
 
     # 10. Generation: the sampling RNG must live on the model's device (this crashed on CUDA before).
     def generator_device():

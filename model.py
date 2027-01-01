@@ -149,3 +149,37 @@ class GPT(nn.Module):
         fused_ok = "fused" in inspect.signature(torch.optim.AdamW).parameters
         extra = {"fused": True} if (fused_ok and torch.device(device).type == "cuda") else {}
         return torch.optim.AdamW(groups, lr=lr, betas=betas, **extra)
+
+
+def load_hf_gpt2(model, name="gpt2"):
+    """Copy Hugging Face GPT-2 weights (a hub name such as "gpt2", or a local folder) into ``model``.
+
+    The mirror image of the ``hf_parity`` check in train.py: HF stores attention and MLP weights in
+    Conv1D layers as (in, out), ours are nn.Linear as (out, in), hence the ``.t()``. The tied output
+    head shares ``wte``, and HF's ``attn.bias`` causal-mask buffers are not parameters, so both are skipped.
+    """
+    from transformers import GPT2LMHeadModel
+
+    hf = GPT2LMHeadModel.from_pretrained(name)
+    hc, cfg = hf.config, model.cfg
+    want = (hc.vocab_size, hc.n_positions, hc.n_layer, hc.n_head, hc.n_embd)
+    have = (cfg.vocab_size, cfg.block_size, cfg.n_layer, cfg.n_head, cfg.n_embd)
+    if want != have or not cfg.bias:
+        raise ValueError(f"--init_from {name!r} needs (vocab, block, layers, heads, dims)={want} with biases, "
+                         f"but this model is {have} (bias={cfg.bias})")
+    sd, t = hf.state_dict(), model.transformer
+    with torch.no_grad():
+        t.wte.weight.copy_(sd["transformer.wte.weight"])
+        t.wpe.weight.copy_(sd["transformer.wpe.weight"])
+        t.ln_f.weight.copy_(sd["transformer.ln_f.weight"])
+        t.ln_f.bias.copy_(sd["transformer.ln_f.bias"])
+        for i, b in enumerate(t.h):
+            pre = f"transformer.h.{i}."
+            for lname, mod in (("ln_1", b.ln_1), ("ln_2", b.ln_2)):
+                mod.weight.copy_(sd[pre + lname + ".weight"])
+                mod.bias.copy_(sd[pre + lname + ".bias"])
+            for lname, mod in (("attn.c_attn", b.attn.c_attn), ("attn.c_proj", b.attn.c_proj),
+                               ("mlp.c_fc", b.mlp.c_fc), ("mlp.c_proj", b.mlp.c_proj)):
+                mod.weight.copy_(sd[pre + lname + ".weight"].t())
+                mod.bias.copy_(sd[pre + lname + ".bias"])
+    return model
