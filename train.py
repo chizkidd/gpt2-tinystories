@@ -573,6 +573,21 @@ def run_tests():
                 assert rows[1]["val_perplexity"] == "4.5" and None not in rows[1], rows
     check("csv_header", csv_header)
 
+    # 6a. An extra metric becomes a new column; later rows without it leave it blank, values stay aligned.
+    def csv_extra_columns():
+        import csv as _csv
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "m.csv")
+            utils.append_csv(path, {"step": 1, "train_loss": 2.0})
+            utils.append_csv(path, {"step": 2, "train_loss": 1.9, "wikitext_loss": 3.3})
+            utils.append_csv(path, {"step": 3, "train_loss": 1.8})
+            with open(path) as f:
+                rows = list(_csv.DictReader(f))
+            assert [r["wikitext_loss"] for r in rows] == ["", "3.3", ""], rows
+            assert [r["train_loss"] for r in rows] == ["2.0", "1.9", "1.8"] and None not in rows[2], rows
+    check("csv_extra_columns", csv_extra_columns)
+
     # 6b. Sampling restores the model's training mode, even when generation raises.
     def sampling_restores_mode():
         from sampler import sample_tokens
@@ -613,6 +628,23 @@ def run_tests():
         b = generate(comp["model"], tok, "ab", 5, 0.8, 0, None, "cpu", seed=7)
         assert a == b, "top_k=0 must behave like top_k=None"
     check("topk_zero_disabled", topk_zero_disabled)
+
+    # 6d. stop_token ends finished rows (padded with it) and stops early; stop strings cut the continuation only.
+    def stop_handling():
+        from sampler import sample_tokens, truncate_at
+        comp = build_components(_test_args())
+        m = comp["model"]
+        idx = torch.tensor([[1, 2, 3], [4, 5, 6]], dtype=torch.long)
+        first = sample_tokens(m, idx, 1, temperature=0.0)[:, -1]
+        out = sample_tokens(m, idx, 10, temperature=0.0, stop_token=int(first[0]))
+        assert out[0, 3] == first[0] and (out[0, 3:] == first[0]).all(), "a finished row must stay finished"
+        if first[0] == first[1]:
+            assert out.shape[1] == 4, "generation must stop once every row is finished"
+        assert sample_tokens(m, idx, 5, temperature=0.0).shape[1] == 8, "no stop_token: full length"
+        assert truncate_at("x = 1\ny = 2\n", ["\n"]) == "x = 1"
+        assert truncate_at("a\nb\nc", ["\n"], start=2) == "a\nb", "stops inside the prompt are ignored"
+        assert truncate_at("abc", None) == "abc"
+    check("stop_handling", stop_handling)
 
     # 6d. Indexed CUDA device strings ("cuda:0") enable the same paths as "cuda".
     def device_string_normalization():
@@ -725,6 +757,31 @@ def run_tests():
         except ValueError:
             pass
     check("hf_load_parity", hf_load_parity)
+
+    # 9c. HFGPT2 (the base model as-is) and GPT loaded with the same weights give the same loss and logits.
+    def hf_adapter_matches():
+        import tempfile
+        try:
+            from transformers import GPT2Config, GPT2LMHeadModel
+        except Exception:
+            raise _Skip("transformers not installed")
+        from model import HFGPT2
+        torch.manual_seed(2)
+        ref = GPT2LMHeadModel(GPT2Config(vocab_size=96, n_positions=16, n_embd=64, n_layer=2, n_head=2,
+                                         activation_function="gelu_new"))
+        folder = tempfile.mkdtemp()
+        ref.save_pretrained(folder)
+        base = HFGPT2(folder).eval()
+        mine = load_hf_gpt2(GPT(GPTConfig(vocab_size=96, block_size=16, n_layer=2, n_head=2, n_embd=64)), folder).eval()
+        x, y = torch.randint(0, 96, (2, 16)), torch.randint(0, 96, (2, 16))
+        with torch.no_grad():
+            (la, a), (lb, b) = base(x, y), mine(x, y)
+            assert torch.allclose(a, b, atol=1e-5), f"loss {a.item()} vs {b.item()}"
+            fa, _ = base(x, full_logits=True)
+            fb, _ = mine(x, full_logits=True)
+            assert fa.shape == (2, 16, 96) and torch.allclose(fa, fb, atol=2e-5, rtol=1e-4)
+            assert mine(x)[0].shape == (2, 1, 96) and base(x)[0].shape == (2, 1, 96)
+    check("hf_adapter_matches", hf_adapter_matches)
 
     # 10. Generation: the sampling RNG must live on the model's device (this crashed on CUDA before).
     def generator_device():

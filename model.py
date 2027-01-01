@@ -120,7 +120,9 @@ class GPT(nn.Module):
             n -= self.transformer.wpe.weight.numel()
         return n
 
-    def forward(self, idx, targets=None):
+    def forward(self, idx, targets=None, full_logits=False):
+        """Returns (logits, loss). Without targets only the last position's logits are computed
+        (cheap for generation), unless ``full_logits=True`` asks for every position."""
         B, T = idx.size()
         assert T <= self.cfg.block_size, f"sequence length {T} > block_size {self.cfg.block_size}"
         pos = torch.arange(0, T, dtype=torch.long, device=idx.device)
@@ -134,7 +136,7 @@ class GPT(nn.Module):
                 logits.view(-1, logits.size(-1)), targets.view(-1), ignore_index=-1
             )
         else:
-            logits = self.lm_head(x[:, [-1], :])  # only last position at inference
+            logits = self.lm_head(x if full_logits else x[:, [-1], :])  # last position only, unless asked
             loss = None
         return logits, loss
 
@@ -183,3 +185,25 @@ def load_hf_gpt2(model, name="gpt2"):
                 mod.weight.copy_(sd[pre + lname + ".weight"].t())
                 mod.bias.copy_(sd[pre + lname + ".bias"])
     return model
+
+
+class HFGPT2(nn.Module):
+    """A Hugging Face GPT2LMHeadModel that answers like GPT: ``forward(idx, targets, full_logits)`` returns
+    ``(logits, loss)`` and ``.cfg`` carries the sizes. So ``train.evaluate()`` and ``sampler.sample_tokens()``
+    score the untouched base model on exactly the batches and prompts used for the trained one."""
+
+    def __init__(self, name="gpt2"):
+        super().__init__()
+        from transformers import GPT2LMHeadModel
+
+        self.hf = GPT2LMHeadModel.from_pretrained(name)
+        c = self.hf.config
+        self.cfg = GPTConfig(vocab_size=c.vocab_size, block_size=c.n_positions, n_layer=c.n_layer,
+                             n_head=c.n_head, n_embd=c.n_embd, dropout=0.0, bias=True)
+
+    def forward(self, idx, targets=None, full_logits=False):
+        logits = self.hf(idx).logits
+        if targets is not None:
+            loss = F.cross_entropy(logits.view(-1, logits.size(-1)), targets.view(-1), ignore_index=-1)
+            return logits, loss
+        return (logits if full_logits else logits[:, [-1], :]), None

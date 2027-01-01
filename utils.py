@@ -28,27 +28,34 @@ def perplexity(loss, cap=20.0):
 
 
 # Every column a training row can carry. Rows without an evaluation leave the last two blank.
+# A row may also carry extra keys (for example wikitext_loss): they become new columns at the end.
 CSV_FIELDS = ("step", "train_loss", "lr", "tokens", "tok_s", "val_loss", "val_perplexity")
 
 
 def append_csv(path, row):
-    """Append a row dict to the metrics CSV under the full header. A file written with the older,
-    shorter header (from the first row's keys only) gets the header replaced before appending."""
+    """Append a row dict to the metrics CSV. The header is CSV_FIELDS, then any extra columns already in
+    the file, then any new keys in ``row``. When that differs from the file's header (an older, shorter
+    header, or a new metric), the file is rewritten under the new header, keeping every value in its column."""
     if not path:
         return
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    old = []
+    old_header, old_rows = [], []
     if os.path.exists(path):
         with open(path, newline="") as f:
-            old = list(csv.reader(f))
-    if not old or tuple(old[0]) != CSV_FIELDS:
+            r = csv.reader(f)
+            old_header = next(r, [])
+            old_rows = [dict(zip(old_header, vals)) for vals in r]
+    fields = list(CSV_FIELDS)
+    fields += [k for k in old_header if k not in fields]
+    fields += [k for k in row if k not in fields]
+    if old_header != fields:
         with open(path + ".tmp", "w", newline="") as f:
-            w = csv.writer(f)
-            w.writerow(CSV_FIELDS)
-            w.writerows(r + [""] * (len(CSV_FIELDS) - len(r)) for r in old[1:])
+            w = csv.DictWriter(f, fieldnames=fields, restval="")
+            w.writeheader()
+            w.writerows(old_rows)
         os.replace(path + ".tmp", path)
     with open(path, "a", newline="") as f:
-        csv.DictWriter(f, fieldnames=CSV_FIELDS).writerow(row)
+        csv.DictWriter(f, fieldnames=fields, restval="").writerow(row)
 
 
 def get_lr(step, warmup, max_steps, max_lr, min_lr):
