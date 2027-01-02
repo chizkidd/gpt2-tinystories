@@ -11,5 +11,6 @@ runs/
 *.png
 config.*.json
 environment.*.json
+bench.*.json
 !results/*
 !figures/*.png

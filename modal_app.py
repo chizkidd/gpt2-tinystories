@@ -8,6 +8,7 @@ Modes:
     modal run modal_app.py::bench --steps 20                                                         # measured tok/s and projected cost
     modal run modal_app.py::train --dataset tinystories --max-steps 20000 --time-budget-hours 7
     modal run modal_app.py::generate --checkpoint /vol/runs/gpt2/ckpt.pt
+    modal run modal_app.py::export --run-name py-cpt-1b                                              # run + bench records -> ./results/
  
 Checkpoints are made durable by committing the Volume
 every 5 minutes while a job runs and again when it ends; readers call volume.reload() first.
@@ -131,9 +132,12 @@ def build_data(train_tokens: float = 1.6e9, val_tokens: float = 5e6, val_every: 
  
 @app.function(image=image, volumes={VOL_MOUNT: volume}, gpu=GPU, timeout=5400, env=CACHE_ENV)
 def bench(steps: int = 20):
-    _run([sys.executable, "train.py", "--bench", str(steps)], 3600)
+    # Records (bench/config/environment JSON) go to their own folder per call; `export` picks up the latest.
+    out = f"{VOL_MOUNT}/bench/{GPU}-{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}"
+    _run([sys.executable, "train.py", "--bench", str(steps), "--checkpoint", f"{out}/unused.pt",
+          "--sample_dir", f"{out}/samples"], 3600)
     volume.commit()
-    return {"bench_steps": steps}
+    return {"bench_steps": steps, "records": out}
  
  
 @app.function(image=image, volumes={VOL_MOUNT: volume}, gpu=GPU, timeout=86400, env=CACHE_ENV)
@@ -159,6 +163,57 @@ def train(dataset: str = "tinystories", max_steps: int = 20000, time_budget_hour
     return {"checkpoint": f"{run_dir}/ckpt.pt", "metrics": f"{run_dir}/metrics.csv"}
  
  
+@app.function(image=image, volumes={VOL_MOUNT: volume}, timeout=600, env=CACHE_ENV)
+def collect_records(run_name: str = "", price_per_hour: float = 0.82):
+    """No GPU. Small, commit-worthy records as {file name: bytes}: a run's metrics CSV, its latest config and
+    environment JSON, a summary (utils.summarize_metrics plus git SHA, GPU and number of launches), and the latest bench."""
+    import glob
+    import json
+
+    import utils
+
+    volume.reload()
+    files = {}
+    if run_name:
+        d = f"{VOL_MOUNT}/runs/{run_name}"
+        if not os.path.isdir(d):
+            raise FileNotFoundError(f"no run folder {d}")
+        cfgs = sorted(glob.glob(f"{d}/config.train.*.json"))
+        envs = sorted(glob.glob(f"{d}/environment.train.*.json"))
+        summary = {"run_name": run_name, "launches": len(cfgs)}
+        if os.path.exists(f"{d}/metrics.csv"):
+            files[f"metrics_{run_name}.csv"] = open(f"{d}/metrics.csv", "rb").read()
+            summary.update(utils.summarize_metrics(f"{d}/metrics.csv", price_per_hour))
+        if cfgs:
+            files[f"config_{run_name}.json"] = open(cfgs[-1], "rb").read()
+            summary["git_sha"] = json.load(open(cfgs[-1])).get("git_sha")
+        if envs:
+            files[f"env_{run_name}.json"] = open(envs[-1], "rb").read()
+            env = json.load(open(envs[-1]))
+            summary.update(host=env.get("host"), gpu=env.get("gpu"))
+        files[f"summary_{run_name}.json"] = json.dumps(summary, indent=2).encode()
+    benches = sorted(glob.glob(f"{VOL_MOUNT}/bench/*/bench.*.json"), key=os.path.basename)
+    if benches:
+        info = json.load(open(benches[-1]))["device_info"]
+        slug = "".join(c if c.isalnum() else "-" for c in (info.get("gpu") or "cpu")).strip("-")
+        files[f"bench_{info.get('host', 'modal')}_{slug}.json"] = open(benches[-1], "rb").read()
+    return files
+
+
+@app.local_entrypoint()
+def export(run_name: str = "", prefix: str = "python_cpt", out_dir: str = "results", price_per_hour: float = 0.82):
+    """Write collect_records() into ./results/ as <prefix>_<name>, ready to commit (checkpoints never included)."""
+    files = collect_records.remote(run_name, price_per_hour)
+    if not files:
+        print("nothing to export (no run folder named, no bench records on the Volume)")
+    os.makedirs(out_dir, exist_ok=True)
+    for name, data in sorted(files.items()):
+        path = os.path.join(out_dir, f"{prefix}_{name}")
+        with open(path, "wb") as f:
+            f.write(data)
+        print(path)
+
+
 @app.function(image=image, volumes={VOL_MOUNT: volume}, gpu=GPU, timeout=7200, env=CACHE_ENV)
 def generate(checkpoint: str = f"{VOL_MOUNT}/runs/gpt2/ckpt.pt"):
     volume.reload()

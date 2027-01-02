@@ -166,33 +166,98 @@ def run_tag(args):
     return str(getattr(args, "mode", None) or "train")
 
 
+def utc_stamp():
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S")
+
+
+def host_kind():
+    """Where this process runs, from the platform's own environment variables."""
+    if os.environ.get("MODAL_TASK_ID"):
+        return "modal"
+    if os.environ.get("COLAB_RELEASE_TAG") or os.environ.get("COLAB_GPU"):
+        return "colab"
+    if os.environ.get("KAGGLE_KERNEL_RUN_TYPE"):
+        return "kaggle"
+    return "local"
+
+
+def device_info():
+    """Hardware this process sees: host kind, OS, CPU count and, with CUDA, each GPU's name and memory."""
+    import platform
+
+    info = {"host": host_kind(), "platform": platform.platform(), "cpu_count": os.cpu_count(),
+            "cuda_available": torch.cuda.is_available(),
+            "cuda_version": torch.version.cuda if torch.cuda.is_available() else None,
+            "gpu_count": torch.cuda.device_count() if torch.cuda.is_available() else 0, "gpus": []}
+    for i in range(info["gpu_count"]):
+        p = torch.cuda.get_device_properties(i)
+        info["gpus"].append({"name": p.name, "memory_gib": round(p.total_memory / 2 ** 30, 1),
+                             "capability": f"{p.major}.{p.minor}"})
+    info["gpu"] = info["gpus"][0]["name"] if info["gpus"] else None
+    return info
+
+
 def write_run_metadata(args, out_dir, tag="run"):
-    """Write config.<tag>.<utc>.json + environment.<tag>.<utc>.json (never overwrites an earlier run): git SHA, CLI args, dataset, seed,
-    and library versions, so every artifact directory is self-describing."""
+    """Write config.<tag>.<utc>.json + environment.<tag>.<utc>.json (never overwrites an earlier run): git SHA, CLI args,
+    dataset, seed, library versions and the hardware (device_info), so every artifact directory is self-describing.
+    Returns the two paths."""
     import json
     import platform
-    import subprocess
 
     os.makedirs(out_dir, exist_ok=True)
-    stamp = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).strftime("%Y%m%dT%H%M%S")
-    sha = git_sha()
-    cfg = {"git_sha": sha, "args": {k: v for k, v in vars(args).items()}}
-    with open(os.path.join(out_dir, f"config.{tag}.{stamp}.json"), "w") as f:
+    stamp = utc_stamp()
+    cfg = {"git_sha": git_sha(), "utc": stamp, "args": {k: v for k, v in vars(args).items()}}
+    cfg_path = os.path.join(out_dir, f"config.{tag}.{stamp}.json")
+    with open(cfg_path, "w") as f:
         json.dump(cfg, f, indent=2, default=str)
-    env = {
-        "python": platform.python_version(),
-        "torch": torch.__version__,
-        "numpy": np.__version__,
-        "cuda_available": torch.cuda.is_available(),
-        "cuda_version": torch.version.cuda if torch.cuda.is_available() else None,
-    }
-    for pkg in ("tiktoken", "transformers"):
+    env = {"python": platform.python_version(), "torch": torch.__version__, "numpy": np.__version__}
+    for pkg in ("tiktoken", "transformers", "datasets"):
         try:
             env[pkg] = __import__(pkg).__version__
         except Exception:
             pass
-    with open(os.path.join(out_dir, f"environment.{tag}.{stamp}.json"), "w") as f:
+    env.update(device_info())
+    env_path = os.path.join(out_dir, f"environment.{tag}.{stamp}.json")
+    with open(env_path, "w") as f:
         json.dump(env, f, indent=2, default=str)
+    return cfg_path, env_path
+
+
+def summarize_metrics(csv_path, price_per_hour=None):
+    """Headline numbers of a run from its metrics CSV: final and best losses, tokens, throughput, and the GPU hours
+    (and cost, given a price) implied by tokens / median tok/s. The median ignores warm-up and resume spikes."""
+    import statistics
+
+    with open(csv_path) as f:
+        rows = list(csv.DictReader(f))
+    if not rows:
+        return {}
+    num = lambda r, k: float(r[k]) if r.get(k) not in (None, "") else None
+    train = [r for r in rows if num(r, "train_loss") is not None]
+    val = [r for r in rows if num(r, "val_loss") is not None]
+    tok_s = [num(r, "tok_s") for r in rows if num(r, "tok_s")]
+    last = rows[-1]
+    out = {"csv": os.path.basename(csv_path), "last_step": int(float(last["step"])),
+           "tokens": int(float(last["tokens"])) if last.get("tokens") else None}
+    if train:
+        tail = [num(r, "train_loss") for r in train[-10:]]
+        out["final_train_loss_mean_last10"] = round(sum(tail) / len(tail), 4)
+    if val:
+        best = min(val, key=lambda r: num(r, "val_loss"))
+        out.update(final_val_loss=num(val[-1], "val_loss"), final_val_step=int(float(val[-1]["step"])),
+                   best_val_loss=num(best, "val_loss"), best_val_step=int(float(best["step"])))
+        if num(val[-1], "val_perplexity") is not None:
+            out["final_val_perplexity"] = num(val[-1], "val_perplexity")
+    if tok_s:
+        med = statistics.median(tok_s)
+        out["median_tok_s"] = round(med, 1)
+        if out["tokens"]:
+            out["est_gpu_hours"] = round(out["tokens"] / med / 3600, 3)
+            if price_per_hour:
+                out["price_per_hour"] = price_per_hour
+                out["est_cost_usd"] = round(out["est_gpu_hours"] * price_per_hour, 2)
+    return out
 
 
 def auto_data_root(requested=None):

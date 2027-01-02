@@ -230,7 +230,8 @@ def _mirror_path(args, path):
 
 
 def mirror_save(args):
-    """Copy the checkpoint and CSV to --mirror_dir (via a temp file, so a cut-off copy never replaces a good one)."""
+    """Copy the checkpoint and CSV to --mirror_dir (via a temp file, so a cut-off copy never replaces a good one),
+    plus the run's config/environment/bench records."""
     if not args.mirror_dir:
         return
     os.makedirs(args.mirror_dir, exist_ok=True)
@@ -239,6 +240,14 @@ def mirror_save(args):
             dest = _mirror_path(args, path)
             shutil.copyfile(path, dest + ".tmp")
             os.replace(dest + ".tmp", dest)
+    if args.checkpoint:  # run records (config/environment/bench JSON) next to the checkpoint: small, copied once
+        import glob
+        run_dir = os.path.dirname(os.path.abspath(args.checkpoint))
+        for pat in ("config.*.json", "environment.*.json", "bench.*.json"):
+            for path in glob.glob(os.path.join(run_dir, pat)):
+                dest = os.path.join(args.mirror_dir, os.path.basename(path))
+                if not os.path.exists(dest):
+                    shutil.copyfile(path, dest)
 
 
 def mirror_restore(args):
@@ -419,14 +428,15 @@ def _bench_once(args):
         loss.item()
     if torch.device(device).type == "cuda":
         torch.cuda.synchronize()
-    return (time.time() - t0) / args.bench, device
+    return (time.time() - t0) / args.bench, device, dtype
 
 
-def bench(args):
+def bench(args, out_dir=None):
     """Time a few optimizer steps on synthetic tokens and project the cost of the run.
 
     On a CUDA out-of-memory error the micro-batch is halved (and accumulation doubled, so
     sequences per step stay the same) until it fits; the settings that fit are reported.
+    With ``out_dir`` the numbers are also written to ``out_dir/bench.<utc>.json`` (with device_info) and the path returned.
     """
     args.dataset = "synthetic"
     args.vocab_size = args.vocab_size or 50257
@@ -434,7 +444,7 @@ def bench(args):
         print(f"GPU: {torch.cuda.get_device_name(0)} ({torch.cuda.get_device_properties(0).total_memory / 2**30:.0f} GiB)")
     while True:
         try:
-            sec, device = _bench_once(args)
+            sec, device, dtype = _bench_once(args)
             break
         except torch.OutOfMemoryError:
             torch.cuda.empty_cache()
@@ -442,15 +452,35 @@ def bench(args):
                 raise
             args.batch_size, args.grad_accum = args.batch_size // 2, args.grad_accum * 2
             print(f"CUDA out of memory; retrying with --batch_size {args.batch_size} --grad_accum {args.grad_accum}")
+    peak = None
     if torch.device(device).type == "cuda":
-        print(f"peak GPU memory {torch.cuda.max_memory_allocated() / 2 ** 30:.1f} GiB "
+        peak = torch.cuda.max_memory_allocated() / 2 ** 30
+        print(f"peak GPU memory {peak:.1f} GiB "
               f"(use --batch_size {args.batch_size} --grad_accum {args.grad_accum})")
-    tps = args.batch_size * args.block_size * args.grad_accum / sec
+    tokens_per_step = args.batch_size * args.block_size * args.grad_accum
+    tps = tokens_per_step / sec
     steps = args.max_steps or 20000
     hours = sec * steps / 3600
     print(f"{sec:.3f} s/step  ({tps / 1e3:.1f}k tok/s)")
-    print(f"Projected: {hours:.2f} h for {steps} steps ({steps * args.batch_size * args.block_size * args.grad_accum / 1e9:.2f}B tokens) "
+    print(f"Projected: {hours:.2f} h for {steps} steps ({steps * tokens_per_step / 1e9:.2f}B tokens) "
           f"= ${hours * args.price_per_hour:.2f} at ${args.price_per_hour}/h")
+    if not out_dir:
+        return None
+    import json
+    rec = {"utc": utils.utc_stamp(), "git_sha": utils.git_sha(), "device": str(device), "dtype": str(dtype),
+           "steps_timed": args.bench, "batch_size": args.batch_size, "grad_accum": args.grad_accum,
+           "block_size": args.block_size, "tokens_per_step": tokens_per_step,
+           "sec_per_step": round(sec, 4), "tok_s": round(tps, 1),
+           "peak_mem_gib": round(peak, 2) if peak is not None else None,
+           "projected": {"steps": steps, "tokens": steps * tokens_per_step, "hours": round(hours, 3),
+                         "price_per_hour": args.price_per_hour, "cost_usd": round(hours * args.price_per_hour, 2)},
+           "device_info": utils.device_info()}
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, f"bench.{rec['utc']}.json")
+    with open(path, "w") as f:
+        json.dump(rec, f, indent=2)
+    print(f"bench record: {path}")
+    return path
 
 
 # --------------------------------------------------------------------------- #
@@ -979,6 +1009,9 @@ def run_tests():
     # 11. run metadata files are written and parse back
     check("run_metadata", _check_run_metadata)
 
+    # 12. run records: bench JSON, metrics summary, mirrored records
+    check("run_records", _check_run_records)
+
     if skipped:
         print(f"{len(checks)} checks passed, {len(skipped)} SKIPPED: " + "; ".join(skipped))
         if os.environ.get("REQUIRE_ALL_CHECKS") == "1":
@@ -1007,6 +1040,41 @@ def _check_run_metadata():
     env = json.load(open(__import__("glob").glob(os.path.join(d, "environment.*.json"))[0]))
     assert "args" in cfg and cfg["args"]["dataset"] == "synthetic" and "git_sha" in cfg
     assert env["python"] and env["torch"] and "cuda_available" in env
+    assert env["host"] in ("modal", "colab", "kaggle", "local") and "gpus" in env and env["cpu_count"]
+    assert env["gpu"] == (env["gpus"][0]["name"] if env["gpus"] else None)
+
+
+def _check_run_records():
+    """bench writes a parseable bench.<utc>.json; summarize_metrics reads a run CSV; mirror_save copies the records."""
+    import json
+    import tempfile
+    d = tempfile.mkdtemp()
+    a = _test_args(bench=2, max_steps=100, price_per_hour=1.0)
+    path = bench(a, d)
+    rec = json.load(open(path))
+    assert rec["steps_timed"] == 2 and rec["tok_s"] > 0 and rec["tokens_per_step"] == a.batch_size * a.block_size * a.grad_accum
+    assert rec["projected"]["steps"] == 100 and rec["device_info"]["host"] and rec["peak_mem_gib"] is None
+    assert bench(_test_args(bench=1), None) is None
+    csv_path = os.path.join(d, "metrics.csv")
+    rows = [{"step": 10 * i, "train_loss": 3.0 - 0.1 * i, "lr": 1e-4, "tokens": 1000 * (i + 1), "tok_s": 500.0 + i}
+            for i in range(12)]
+    rows[5].update(val_loss=2.5, val_perplexity=12.18)
+    rows[11].update(val_loss=2.6, val_perplexity=13.46)
+    for r in rows:
+        utils.append_csv(csv_path, r)
+    sm = utils.summarize_metrics(csv_path, price_per_hour=2.0)
+    assert sm["last_step"] == 110 and sm["tokens"] == 12000
+    assert sm["final_val_loss"] == 2.6 and sm["best_val_loss"] == 2.5 and sm["best_val_step"] == 50
+    assert sm["final_val_perplexity"] == 13.46 and sm["median_tok_s"] == 505.5
+    assert abs(sm["final_train_loss_mean_last10"] - round(sum(3.0 - 0.1 * i for i in range(2, 12)) / 10, 4)) < 1e-9
+    assert sm["est_gpu_hours"] == round(12000 / 505.5 / 3600, 3) and sm["est_cost_usd"] == round(sm["est_gpu_hours"] * 2.0, 2)
+    utils.write_run_metadata(a, d, "train")
+    m = os.path.join(d, "mirror")
+    mirror_save(_test_args(checkpoint=os.path.join(d, "ckpt.pt"), log_csv=csv_path, mirror_dir=m))
+    names = os.listdir(m)
+    for pre in ("config.train.", "environment.train.", "bench."):
+        assert any(n.startswith(pre) and n.endswith(".json") for n in names), (pre, names)
+    assert "metrics.csv" in names
 
 
 def _check_git_sha_fallback():
@@ -1028,7 +1096,7 @@ def main():
     run_dir = os.path.dirname(os.path.abspath(args.checkpoint)) if args.checkpoint else os.path.abspath(args.sample_dir)
     utils.write_run_metadata(args, run_dir, utils.run_tag(args))
     if args.bench:
-        bench(args)
+        bench(args, run_dir)
         return
     if args.generate:
         generate_stories(args)
