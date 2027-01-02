@@ -141,9 +141,10 @@ Install the CLI (`pip install modal`) and authenticate (`modal token new`), then
 modal run modal_app.py::preflight                              # no GPU: imports, versions, volume check
 # GPU is chosen by env var: MODAL_GPU=A100 modal run ... (default L4)
 modal run modal_app.py::smoke                        # tiny train, then resume it from the Volume
-modal run modal_app.py::bench    --steps 20           # measured tok/s and projected cost
+modal run modal_app.py::bench    --steps 20           # measured tok/s and projected cost (writes bench.<utc>.json)
 modal run modal_app.py::train    --dataset tinystories --max-steps 20000 --time-budget-hours 14
 modal run modal_app.py::generate --checkpoint /vol/runs/gpt2/ckpt.pt
+modal run modal_app.py::export   --run-name py-cpt-1b  # copy metrics, config, env, summary and latest bench to ./results/
 ```
 
 Checkpoints, samples, metrics and data caches live under `/vol`.
@@ -152,14 +153,14 @@ Checkpoints, samples, metrics and data caches live under `/vol`.
 
 ```text
 gpt2-tinystories/
-├── train.py              # CLI, training loop, checkpoint/resume, eval, --bench, --test
+├── train.py              # CLI, training loop, checkpoint/resume, eval, --bench (writes bench.<utc>.json), --test
 ├── evals.py              # before/after evaluation: LM loss/perplexity, wikitext forgetting, next-line exact match
 ├── build_python_data.py  # streams codeparrot-clean into python_code-gpt2-{train,val}.bin (hash-based file split)
-├── modal_app.py          # Modal execution layer: preflight / smoke / bench / build_data / train / generate
+├── modal_app.py          # Modal execution layer: preflight / smoke / bench / build_data / train / generate / export
 ├── model.py              # GPT-2 decoder: causal attention, learned positions, weight-tied LM head, KV cache, HFGPT2 adapter
 ├── process.py            # tokenizer (GPT-2 BPE, or `--tokenizer bytes` for offline tests) + streaming dataset download/tokenization
 ├── sampler.py            # autoregressive generation (temperature / top-k / top-p / greedy, batched + KV cache)
-├── utils.py              # seeding, perplexity, CSV logging, LR schedule, plotting, path detection
+├── utils.py              # seeding, perplexity, CSV logging, LR schedule, plotting, device_info(), summarize_metrics()
 ├── plot_results.py       # redraws loss figures from single or overlaid CSVs in results/
 ├── notebooks/            # Colab notebook (gpt2_pretrain_L4.ipynb)
 ├── results/              # TinyStories metrics/samples + Python CPT eval JSONs and ablation CSVs
