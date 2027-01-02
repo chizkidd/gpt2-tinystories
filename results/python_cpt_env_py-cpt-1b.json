@@ -1,0 +1,22 @@
+{
+  "python": "3.12.10",
+  "torch": "2.6.0+cu124",
+  "numpy": "2.6.0",
+  "tiktoken": "0.14.0",
+  "transformers": "5.27.1",
+  "datasets": "5.2.0",
+  "host": "modal",
+  "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.36",
+  "cpu_count": 17,
+  "cuda_available": true,
+  "cuda_version": "12.4",
+  "gpu_count": 1,
+  "gpus": [
+    {
+      "name": "NVIDIA L4",
+      "memory_gib": 22.1,
+      "capability": "8.9"
+    }
+  ],
+  "gpu": "NVIDIA L4"
+}

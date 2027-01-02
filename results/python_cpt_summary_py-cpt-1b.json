@@ -1,0 +1,20 @@
+{
+  "run_name": "py-cpt-1b",
+  "launches": 1,
+  "csv": "metrics.csv",
+  "last_step": 15251,
+  "tokens": 999489536,
+  "final_train_loss_mean_last10": 0.9424,
+  "final_val_loss": 0.93863,
+  "final_val_step": 15000,
+  "best_val_loss": 0.93863,
+  "best_val_step": 15000,
+  "final_val_perplexity": 2.5565,
+  "median_tok_s": 29685.5,
+  "est_gpu_hours": 9.353,
+  "price_per_hour": 0.82,
+  "est_cost_usd": 7.67,
+  "git_sha": "6893b6bb626d7af394c77235a44f676ffde8a320",
+  "host": "modal",
+  "gpu": "NVIDIA L4"
+}

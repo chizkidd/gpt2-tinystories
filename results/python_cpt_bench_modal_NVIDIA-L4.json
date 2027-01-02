@@ -1,0 +1,37 @@
+{
+  "utc": "20270102T054211",
+  "git_sha": "6893b6bb626d7af394c77235a44f676ffde8a320",
+  "device": "cuda",
+  "dtype": "bfloat16",
+  "steps_timed": 20,
+  "batch_size": 8,
+  "grad_accum": 8,
+  "block_size": 1024,
+  "tokens_per_step": 65536,
+  "sec_per_step": 2.1653,
+  "tok_s": 30266.3,
+  "peak_mem_gib": 9.31,
+  "projected": {
+    "steps": 20000,
+    "tokens": 1310720000,
+    "hours": 12.029,
+    "price_per_hour": 0.82,
+    "cost_usd": 9.86
+  },
+  "device_info": {
+    "host": "modal",
+    "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.36",
+    "cpu_count": 17,
+    "cuda_available": true,
+    "cuda_version": "12.4",
+    "gpu_count": 1,
+    "gpus": [
+      {
+        "name": "NVIDIA L4",
+        "memory_gib": 22.1,
+        "capability": "8.9"
+      }
+    ],
+    "gpu": "NVIDIA L4"
+  }
+}
