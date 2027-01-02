@@ -47,6 +47,25 @@ flowchart TD
 
 `python plot_results.py` redraws this from `results/`.
 
+### Continued Pretraining (Python) — LR Ablation
+
+Starting from Hugging Face `gpt2` (`--init_from gpt2`), continued pretraining on `codeparrot/codeparrot-clean` (built with `build_python_data.py` into `python_code-gpt2-{train,val}.bin`). Both ablation runs trained for ~100M tokens (~1,525 steps, ~30k tok/s, `bfloat16`, `batch_size=8`, `eval_iters=50`):
+
+| Model | Python val loss | Python val ppl | Wikitext-103 val loss | Wikitext-103 val ppl | Next-line exact match (n=500) |
+|---|---:|---:|---:|---:|---|
+| `gpt2-base` | 2.035 | 7.65 | 3.481 | 32.48 | 1.4% strict (7/500), 1.6% norm (8/500) |
+| `abl_lr0.0001` (`lr=1e-4`) | 1.122 | 3.07 | 3.653 | 38.60 | — (`nextline_n=0`) |
+| `abl_lr0.0003` (`lr=3e-4`) | **1.055** | **2.87** | 3.847 | 46.86 | — (`nextline_n=0`) |
+
+- `lr=3e-4` reaches lower Python loss (**1.055** vs 1.122) than `lr=1e-4`, with a larger increase in Wikitext-103 loss (+0.366 vs +0.173 over base) — the expected specialization vs. forgetting trade-off.
+- `wikitext-103-raw-v1` validation is small relative to the 0.4M-token eval budget (`50 x 8 x 1024`), so the held-out half is sampled with overlap, but the fixed seed ensures every model sees identical batches.
+
+![Python CPT LR ablation](figures/python_cpt_ablation.png)
+
+Redraw with `python plot_results.py --csv results/python_cpt_metrics_abl_lr0.0003.csv:3e-4 --csv results/python_cpt_metrics_abl_lr0.0001.csv:1e-4 --title "LR ablation (100M tokens)" --out figures/python_cpt_ablation.png --column val_loss`.
+
+*(Raw eval JSONs, ablation CSVs, mini/smoke logs, and `figures/python_cpt_ablation_mini.png` are stored in `results/` and `figures/`; the Colab notebook is in `notebooks/gpt2_pretrain_L4.ipynb`.)*
+
 ## Sample stories
 
 Unedited output, prompt `Once upon a time`, temperature 0.8. Each is the first story in that step's saved sample.
@@ -133,17 +152,19 @@ Checkpoints, samples, metrics and data caches live under `/vol`.
 
 ```text
 gpt2-tinystories/
-├── train.py          # CLI, training loop, checkpoint/resume, eval, --bench, --test
-├── evals.py          # before/after evaluation: LM loss/perplexity, wikitext forgetting, next-line exact match
-├── modal_app.py      # Modal execution layer: preflight / smoke / bench / train / generate
-├── model.py          # GPT-2 decoder: causal attention, learned positions, weight-tied LM head
-├── process.py        # tokenizer (GPT-2 BPE, or `--tokenizer bytes` for offline tests) + streaming dataset download/tokenization
-├── sampler.py        # autoregressive generation (temperature / top-k / top-p / greedy)
-├── utils.py          # seeding, perplexity, CSV logging, LR schedule, plotting, path detection
-├── plot_results.py   # redraws the loss figure from results/
-├── results/          # metrics.csv and saved sample stories
-├── figures/          # images shown above
-├── docs/             # model diagram
+├── train.py              # CLI, training loop, checkpoint/resume, eval, --bench, --test
+├── evals.py              # before/after evaluation: LM loss/perplexity, wikitext forgetting, next-line exact match
+├── build_python_data.py  # streams codeparrot-clean into python_code-gpt2-{train,val}.bin (hash-based file split)
+├── modal_app.py          # Modal execution layer: preflight / smoke / bench / build_data / train / generate
+├── model.py              # GPT-2 decoder: causal attention, learned positions, weight-tied LM head, KV cache, HFGPT2 adapter
+├── process.py            # tokenizer (GPT-2 BPE, or `--tokenizer bytes` for offline tests) + streaming dataset download/tokenization
+├── sampler.py            # autoregressive generation (temperature / top-k / top-p / greedy, batched + KV cache)
+├── utils.py              # seeding, perplexity, CSV logging, LR schedule, plotting, path detection
+├── plot_results.py       # redraws loss figures from single or overlaid CSVs in results/
+├── notebooks/            # Colab notebook (gpt2_pretrain_L4.ipynb)
+├── results/              # TinyStories metrics/samples + Python CPT eval JSONs and ablation CSVs
+├── figures/              # loss.png, python_cpt_ablation.png, python_cpt_ablation_mini.png
+├── docs/                 # model diagram
 ├── requirements.txt
 └── .github/workflows/ci.yml
 ```
