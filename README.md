@@ -1,7 +1,10 @@
 # GPT‑2 124M
-A PyTorch implementation of [Language Models are Unsupervised Multitask Learners](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf) (Radford et al., 2019), trained from scratch on TinyStories.
+A PyTorch implementation of [Language Models are Unsupervised Multitask Learners](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf) (Radford et al., 2019), used two ways:
 
-GPT‑2 small (124M parameters): decoder‑only transformer with causal attention, pre‑LayerNorm blocks, learned positional embeddings and a weight‑tied output head. Training logs, perplexity plots and generated stories come out of the box.
+- **From scratch on TinyStories** (1.3B tokens, val loss 0.991).
+- **Continued pretraining on Python** from the OpenAI weights (1B tokens, Python loss 2.035 to 0.952, next-line exact match 1.4% to 17.2%); see [REPORT.md](REPORT.md).
+
+GPT‑2 small (124M parameters): decoder‑only transformer with causal attention, pre‑LayerNorm blocks, learned positional embeddings and a weight‑tied output head.
 
 ## What matches the paper
 
@@ -37,34 +40,13 @@ flowchart TD
     B --> F[final LayerNorm] --> H[output projection, weights tied to token embedding] --> O[logits, next-token cross-entropy]
 ```
 
-## Results
+## Results: TinyStories from scratch
 
-- **Compute and cost:** one NVIDIA L4 on Modal, about 12.2 hours of training, about $10 including CPU, memory and short test runs (billed, December 2026).
-
-- 20,000 steps (1.31B tokens) on TinyStories, one Modal L4, about 30k tokens per second. Final validation loss **0.991** (perplexity 2.70); final training loss 0.936. The validation loss is the mean over 50 random batches of 8 x 1024 tokens (`--eval_iters 50`), about 0.4M of the 5.5M validation tokens, not a pass over the whole file; the training loss is the mean of the last 9 steps.
+20,000 steps (1.31B tokens), one Modal L4, about 30k tokens per second, about 12.2 hours and \$10 billed (including CPU, memory and short test runs, December 2026). Final validation loss **0.991** (perplexity 2.70); final training loss 0.936. The validation loss is the mean over 50 random batches of 8 x 1024 tokens (`--eval_iters 50`), about 0.4M of the 5.5M validation tokens, not a pass over the whole file; the training loss is the mean of the last 9 steps.
 
 ![Loss](figures/loss.png)
 
 `python plot_results.py` redraws this from `results/`.
-
-### Continued Pretraining (Python) — LR Ablation
-
-Starting from Hugging Face `gpt2` (`--init_from gpt2`), continued pretraining on `codeparrot/codeparrot-clean` (built with `build_python_data.py` into `python_code-gpt2-{train,val}.bin`). Both ablation runs trained for ~100M tokens (~1,525 steps, ~30k tok/s, `bfloat16`, `batch_size=8`, `eval_iters=50`):
-
-| Model | Python val loss | Python val ppl | Wikitext-103 val loss | Wikitext-103 val ppl | Next-line exact match (n=500) |
-|---|---:|---:|---:|---:|---|
-| `gpt2-base` | 2.035 | 7.65 | 3.481 | 32.48 | 1.4% strict (7/500), 1.6% norm (8/500) |
-| `abl_lr0.0001` (`lr=1e-4`) | 1.122 | 3.07 | 3.653 | 38.60 | — (`nextline_n=0`) |
-| `abl_lr0.0003` (`lr=3e-4`) | **1.055** | **2.87** | 3.847 | 46.86 | — (`nextline_n=0`) |
-
-- `lr=3e-4` reaches lower Python loss (**1.055** vs 1.122) than `lr=1e-4`, with a larger increase in Wikitext-103 loss (+0.366 vs +0.173 over base) — the expected specialization vs. forgetting trade-off.
-- `wikitext-103-raw-v1` validation is small relative to the 0.4M-token eval budget (`50 x 8 x 1024`), so the held-out half is sampled with overlap, but the fixed seed ensures every model sees identical batches.
-
-![Python CPT LR ablation](figures/python_cpt_ablation.png)
-
-Redraw with `python plot_results.py --csv results/python_cpt_metrics_abl_lr0.0003.csv:3e-4 --csv results/python_cpt_metrics_abl_lr0.0001.csv:1e-4 --title "LR ablation (100M tokens)" --out figures/python_cpt_ablation.png --column val_loss`.
-
-*(Raw eval JSONs, ablation CSVs, mini/smoke logs, and `figures/python_cpt_ablation_mini.png` are stored in `results/` and `figures/`; the Colab notebook is in `notebooks/gpt2_pretrain_L4.ipynb`.)*
 
 ## Sample stories
 
@@ -87,6 +69,42 @@ Unedited output, prompt `Once upon a time`, temperature 0.8. Each is the first s
 > Once upon a time, a little boy named Tim and his mom went to the park. They saw a big tree with a rope hanging from it. Tim's mom said, "Look, Tim! The rope is hanging from the tree!"
 > As they walked closer, a small bird flew out of the tree. Tim was so surprised that he jumped back and said, "Mom, I don't like the bird!" His mom smiled and said, "That's okay, Tim. The bird is just playing."
 > The bird hopped on the rope and started to swing. But then, something unexpected happened. The rope turned into a swing! The bird sang a pretty song as it swung back and forth. Tim and his mom laughed and clapped. They had a fun day at the park with the swing and the bird.
+
+## Results: continued pretraining on Python code
+
+GPT-2 124M from the OpenAI weights, continued on 1B tokens of `codeparrot-clean` Python (LR 1e-4, one Modal L4, about 9.35 GPU hours, about \$7.67 estimated). Full write-up, ablation and reproduction: **[REPORT.md](REPORT.md)**.
+
+| Metric | Base GPT-2 | After 1B tokens |
+|---|---:|---:|
+| Python held-out loss (nats) | 2.035 | **0.952** |
+| Python perplexity | 7.65 | **2.59** |
+| Next-line exact match (strict, n=500) | 1.4% | **17.2%** |
+| Wikitext-103 loss (forgetting) | 3.481 | 4.104 |
+
+- **Gain:** Python perplexity drops 3x and next-line exact match rises about 12x. Most of it comes early: the second 500M tokens bought only about 0.03 nats.
+- **Cost:** general English. Wikitext perplexity goes from 32.5 to 60.6, and forgetting keeps growing with tokens (+0.17 nats at 100M, +0.62 at 1B).
+- **LR:** 1e-4 rather than 3e-4. A 100M-token ablation found 3e-4 slightly better on Python (0.07 nats) but with twice the forgetting, and this checkpoint is the base for post-training with English instructions.
+
+![Python CPT training curve](figures/python_cpt_loss_py-cpt-1b.png)
+
+Unedited sample from the final checkpoint (prompt `def fibonacci(n):`, temperature 0.7, excerpt; all samples in `results/python_cpt_samples_py-cpt-1b.txt`):
+
+```python
+def fibonacci(n):
+    """Returns a list of integers representing the fibonacci numbers.
+
+    Parameters
+    ----------
+    n : int
+        The number of Fibonacci numbers.
+
+    Returns
+    -------
+    result : ndarray
+        List of Fibonacci numbers.
+```
+
+It has learned the shape of real library code (numpy-style docstrings) but not to implement the function; that is the job of post-training.
 
 ## Usage
 
@@ -143,11 +161,11 @@ modal run modal_app.py::preflight                              # no GPU: imports
 modal run modal_app.py::smoke                        # tiny train, then resume it from the Volume
 modal run modal_app.py::bench    --steps 20           # measured tok/s and projected cost (writes bench.<utc>.json)
 modal run modal_app.py::train    --dataset tinystories --max-steps 20000 --time-budget-hours 14
+modal run --detach modal_app.py::train --dataset python_code --init-from gpt2 --run-name py-cpt-1b \
+    --lr 1e-4 --min-lr 1e-5 --warmup 200 --max-steps 15259 --time-budget-hours 11   # Python CPT (bins on the Volume first, see REPORT.md)
 modal run modal_app.py::generate --checkpoint /vol/runs/gpt2/ckpt.pt --sample-prompt "Once upon a time"
 modal run modal_app.py::export   --run-name py-cpt-1b  # copy metrics, config, env, summary, samples and latest bench to ./results/
 ```
-
-Checkpoints, samples, metrics and data caches live under `/vol`.
 
 ## Repository Structure
 
@@ -162,10 +180,11 @@ gpt2-tinystories/
 ├── sampler.py            # autoregressive generation (temperature / top-k / top-p / greedy, batched + KV cache)
 ├── utils.py              # seeding, perplexity, CSV logging, LR schedule, plotting, device_info(), summarize_metrics()
 ├── plot_results.py       # redraws loss figures from single or overlaid CSVs in results/
-├── notebooks/            # Colab notebook (gpt2_pretrain_L4.ipynb)
-├── results/              # TinyStories metrics/samples + Python CPT eval JSONs and ablation CSVs
-├── figures/              # loss.png, python_cpt_ablation.png, python_cpt_ablation_mini.png
-├── docs/                 # model diagram
+├── notebooks/            # Colab notebooks: gpt2_pretrain_L4.ipynb (ablations), gpt2_pretrain_eval_L4.ipynb (final eval)
+├── results/              # TinyStories metrics/samples + Python CPT evals, run CSVs, summaries, configs, benches, samples
+├── figures/              # loss.png + Python CPT loss curves (main run, ablation, mini ablation)
+├── REPORT.md             # Python continued-pretraining write-up
+├── docs/                 # architecture notes (architecture.md)
 ├── requirements.txt
 └── .github/workflows/ci.yml
 ```
