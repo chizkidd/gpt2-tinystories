@@ -1,0 +1,38 @@
+{
+  "name": "gpt2-base",
+  "git_sha": "d361054a4d66bbceea8e8d6c2ddc97cb82ba9895",
+  "device": "cuda",
+  "dtype": "bfloat16",
+  "args": {
+    "checkpoint": "",
+    "hf_name": "gpt2",
+    "dataset": "python_code",
+    "data_root": "/content/data_dev",
+    "val_fraction": 0.1,
+    "batch_size": 8,
+    "eval_iters": 50,
+    "wikitext_txt": "/content/drive/MyDrive/gpt2-cpt/wikitext_val.txt",
+    "nextline_n": 200,
+    "out": "/content/drive/MyDrive/gpt2-cpt/results/eval_base_dev.json",
+    "device": "auto",
+    "dtype": "auto"
+  },
+  "metrics": {
+    "lm": {
+      "val_loss": 2.024078369140625,
+      "val_perplexity": 7.569131783595324,
+      "train_loss": 1.960678219795227
+    },
+    "wikitext": {
+      "val_loss": 3.480753183364868,
+      "val_perplexity": 32.484179407831185
+    },
+    "nextline": {
+      "n": 200,
+      "strict_hits": 5,
+      "strict_pct": 2.5,
+      "normalized_hits": 5,
+      "normalized_pct": 2.5
+    }
+  }
+}

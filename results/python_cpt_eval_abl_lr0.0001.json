@@ -1,0 +1,31 @@
+{
+  "name": "abl_lr0.0001",
+  "git_sha": "d361054a4d66bbceea8e8d6c2ddc97cb82ba9895",
+  "device": "cuda",
+  "dtype": "bfloat16",
+  "args": {
+    "checkpoint": "/content/runs/abl_lr0.0001/ckpt.pt",
+    "hf_name": "gpt2",
+    "dataset": "python_code",
+    "data_root": "/content/data",
+    "val_fraction": 0.1,
+    "batch_size": 8,
+    "eval_iters": 50,
+    "wikitext_txt": "/content/drive/MyDrive/gpt2-cpt/wikitext_val.txt",
+    "nextline_n": 0,
+    "out": "/content/drive/MyDrive/gpt2-cpt/results/eval_abl_lr0.0001.json",
+    "device": "auto",
+    "dtype": "auto"
+  },
+  "metrics": {
+    "lm": {
+      "val_loss": 1.1223747730255127,
+      "val_perplexity": 3.072141185421804,
+      "train_loss": 1.13051176071167
+    },
+    "wikitext": {
+      "val_loss": 3.6532843112945557,
+      "val_perplexity": 38.60123656400399
+    }
+  }
+}
