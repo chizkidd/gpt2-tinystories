@@ -7,7 +7,7 @@ Modes:
     modal run modal_app.py::build_data                                                               # no GPU: Python corpus -> /vol/data/python_code-gpt2-*.bin
     modal run modal_app.py::bench --steps 20                                                         # measured tok/s and projected cost
     modal run modal_app.py::train --dataset tinystories --max-steps 20000 --time-budget-hours 7
-    modal run modal_app.py::generate --checkpoint /vol/runs/gpt2/ckpt.pt
+    modal run modal_app.py::generate --checkpoint /vol/runs/gpt2/ckpt.pt --sample-prompt "Once upon a time"
     modal run modal_app.py::export --run-name py-cpt-1b                                              # run + bench records -> ./results/
  
 Checkpoints are made durable by committing the Volume
@@ -143,7 +143,8 @@ def bench(steps: int = 20):
 @app.function(image=image, volumes={VOL_MOUNT: volume}, gpu=GPU, timeout=86400, env=CACHE_ENV)
 def train(dataset: str = "tinystories", max_steps: int = 20000, time_budget_hours: float = 7.0,
           batch_size: int = 8, grad_accum: int = 8, run_name: str = "gpt2", lr: float = 6e-4,
-          min_lr: float = 6e-5, warmup: int = 500, init_from: str = "", val_fraction: float = 0.1):
+          min_lr: float = 6e-5, warmup: int = 500, init_from: str = "", val_fraction: float = 0.1,
+          sample_prompt: str = ""):
     # One folder per run_name: a checkpoint in it is resumed, so never reuse a name for a new experiment.
     run_dir = f"{VOL_MOUNT}/runs/{run_name}"
     cmd = [sys.executable, "train.py", "--dataset", dataset, "--max_steps", str(max_steps),
@@ -156,6 +157,8 @@ def train(dataset: str = "tinystories", max_steps: int = 20000, time_budget_hour
            "--log_csv", f"{run_dir}/metrics.csv", "--sample_dir", f"{run_dir}/samples"]
     if init_from:
         cmd += ["--init_from", init_from]
+    if sample_prompt:  # default is train.py's "Once upon a time" (TinyStories)
+        cmd += ["--sample_prompt", sample_prompt]
     _run(cmd, int(time_budget_hours * 3600) + 1800)
     volume.commit()
     volume.reload()
@@ -192,6 +195,9 @@ def collect_records(run_name: str = "", price_per_hour: float = 0.82):
             env = json.load(open(envs[-1]))
             summary.update(host=env.get("host"), gpu=env.get("gpu"))
         files[f"summary_{run_name}.json"] = json.dumps(summary, indent=2).encode()
+        temps = f"{d}/samples/temperatures.txt"  # written by `generate`
+        if os.path.exists(temps):
+            files[f"samples_{run_name}.txt"] = open(temps, "rb").read()
     benches = sorted(glob.glob(f"{VOL_MOUNT}/bench/*/bench.*.json"), key=os.path.basename)
     if benches:
         info = json.load(open(benches[-1]))["device_info"]
@@ -215,11 +221,15 @@ def export(run_name: str = "", prefix: str = "python_cpt", out_dir: str = "resul
 
 
 @app.function(image=image, volumes={VOL_MOUNT: volume}, gpu=GPU, timeout=7200, env=CACHE_ENV)
-def generate(checkpoint: str = f"{VOL_MOUNT}/runs/gpt2/ckpt.pt"):
+def generate(checkpoint: str = f"{VOL_MOUNT}/runs/gpt2/ckpt.pt", sample_prompt: str = "", sample_tokens: int = 0):
     volume.reload()
     run_dir = os.path.dirname(checkpoint)
-    _run([sys.executable, "train.py", "--generate", "--checkpoint", checkpoint,
-          "--sample_dir", f"{run_dir}/samples"], 5400)
+    cmd = [sys.executable, "train.py", "--generate", "--checkpoint", checkpoint, "--sample_dir", f"{run_dir}/samples"]
+    if sample_prompt:  # default is train.py's "Once upon a time" (TinyStories)
+        cmd += ["--sample_prompt", sample_prompt]
+    if sample_tokens:
+        cmd += ["--sample_tokens", str(sample_tokens)]
+    _run(cmd, 5400)
     volume.commit()
     return {"stories": f"{run_dir}/samples/temperatures.txt"}
  

@@ -143,8 +143,8 @@ modal run modal_app.py::preflight                              # no GPU: imports
 modal run modal_app.py::smoke                        # tiny train, then resume it from the Volume
 modal run modal_app.py::bench    --steps 20           # measured tok/s and projected cost (writes bench.<utc>.json)
 modal run modal_app.py::train    --dataset tinystories --max-steps 20000 --time-budget-hours 14
-modal run modal_app.py::generate --checkpoint /vol/runs/gpt2/ckpt.pt
-modal run modal_app.py::export   --run-name py-cpt-1b  # copy metrics, config, env, summary and latest bench to ./results/
+modal run modal_app.py::generate --checkpoint /vol/runs/gpt2/ckpt.pt --sample-prompt "Once upon a time"
+modal run modal_app.py::export   --run-name py-cpt-1b  # copy metrics, config, env, summary, samples and latest bench to ./results/
 ```
 
 Checkpoints, samples, metrics and data caches live under `/vol`.
