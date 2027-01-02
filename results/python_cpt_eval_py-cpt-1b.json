@@ -1,0 +1,65 @@
+{
+  "name": "gpt2-cpt",
+  "git_sha": "a2e05b75cf617abbf7801190fdc43391d3dfba14",
+  "device": "cuda",
+  "gpu": "NVIDIA L4",
+  "dtype": "bfloat16",
+  "train_info": {
+    "step": 15259,
+    "dataset": "python_code",
+    "init_from": "gpt2",
+    "lr": 0.0001,
+    "min_lr": 1e-05,
+    "warmup": 200,
+    "max_steps": 15259,
+    "batch_size": 8,
+    "grad_accum": 8,
+    "dtype": "auto",
+    "seed": 1337
+  },
+  "args": {
+    "checkpoint": "/content/drive/MyDrive/gpt2-cpt/py-cpt-1b.pt",
+    "hf_name": "gpt2",
+    "dataset": "python_code",
+    "data_root": "/content/data",
+    "val_fraction": 0.1,
+    "batch_size": 8,
+    "eval_iters": 50,
+    "wikitext_txt": "/content/drive/MyDrive/gpt2-cpt/wikitext_val.txt",
+    "nextline_n": 500,
+    "out": "/content/drive/MyDrive/gpt2-cpt/results/eval_py-cpt-1b.json",
+    "device": "auto",
+    "dtype": "auto",
+    "train_info": {
+      "step": 15259,
+      "dataset": "python_code",
+      "init_from": "gpt2",
+      "lr": 0.0001,
+      "min_lr": 1e-05,
+      "warmup": 200,
+      "max_steps": 15259,
+      "batch_size": 8,
+      "grad_accum": 8,
+      "dtype": "auto",
+      "seed": 1337
+    }
+  },
+  "metrics": {
+    "lm": {
+      "val_loss": 0.9518370032310486,
+      "val_perplexity": 2.5904639818304864,
+      "train_loss": 0.9523306488990784
+    },
+    "wikitext": {
+      "val_loss": 4.104102611541748,
+      "val_perplexity": 60.58834885925415
+    },
+    "nextline": {
+      "n": 500,
+      "strict_hits": 86,
+      "strict_pct": 17.2,
+      "normalized_hits": 87,
+      "normalized_pct": 17.4
+    }
+  }
+}
