@@ -80,7 +80,7 @@ def prepare_wikitext(out_path="wikitext_val.txt"):
     """One-off prep: join wikitext-103-raw-v1 validation lines into articles and save with EOT delimiters."""
     from datasets import load_dataset
 
-    ds = load_dataset("wikitext", "wikitext-103-raw-v1", split="validation")
+    ds = load_dataset("Salesforce/wikitext", "wikitext-103-raw-v1", split="validation")
     articles, current = [], []
     for line in ds["text"]:
         if line.startswith(" = ") and not line.startswith(" = = "):
