@@ -34,6 +34,10 @@ def load_model(args, device):
         ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
         model = GPT(GPTConfig(**ckpt["config"]))
         model.load_state_dict(ckpt["model"])
+        args.train_info = {"step": ckpt.get("step"),
+                           **{k: ckpt.get("args", {}).get(k) for k in
+                              ("dataset", "init_from", "lr", "min_lr", "warmup", "max_steps",
+                               "batch_size", "grad_accum", "dtype", "seed")}}
         parent = os.path.basename(os.path.dirname(os.path.abspath(args.checkpoint)))
         name = parent or os.path.splitext(os.path.basename(args.checkpoint))[0]
     else:
@@ -326,7 +330,9 @@ def main(argv=None):
         "name": name,
         "git_sha": utils.git_sha(),
         "device": device,
+        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
         "dtype": dtype,
+        "train_info": getattr(args, "train_info", None),
         "args": vars(args),
         "metrics": metrics,
     }
