@@ -1,0 +1,37 @@
+{
+  "utc": "20270102T051724",
+  "git_sha": "a1494686346678ffced814d9c9bd9f926dc4ebd2",
+  "device": "cuda",
+  "dtype": "bfloat16",
+  "steps_timed": 20,
+  "batch_size": 8,
+  "grad_accum": 8,
+  "block_size": 1024,
+  "tokens_per_step": 65536,
+  "sec_per_step": 2.1129,
+  "tok_s": 31016.4,
+  "peak_mem_gib": 9.31,
+  "projected": {
+    "steps": 20000,
+    "tokens": 1310720000,
+    "hours": 11.739,
+    "price_per_hour": 0.82,
+    "cost_usd": 9.63
+  },
+  "device_info": {
+    "host": "colab",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "cpu_count": 12,
+    "cuda_available": true,
+    "cuda_version": "13.0",
+    "gpu_count": 1,
+    "gpus": [
+      {
+        "name": "NVIDIA L4",
+        "memory_gib": 22.0,
+        "capability": "8.9"
+      }
+    ],
+    "gpu": "NVIDIA L4"
+  }
+}

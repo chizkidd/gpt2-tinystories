@@ -1,0 +1,15 @@
+{
+  "run_name": "mini_lr0.0003",
+  "host": "colab",
+  "csv": "metrics.csv",
+  "last_step": 151,
+  "tokens": 9895936,
+  "final_train_loss_mean_last10": 1.2056,
+  "final_val_loss": 1.255879,
+  "final_val_step": 150,
+  "best_val_loss": 1.255879,
+  "best_val_step": 150,
+  "final_val_perplexity": 3.5109,
+  "median_tok_s": 30591.4,
+  "est_gpu_hours": 0.09
+}

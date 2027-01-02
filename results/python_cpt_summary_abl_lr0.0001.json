@@ -1,0 +1,15 @@
+{
+  "run_name": "abl_lr0.0001",
+  "host": "colab",
+  "csv": "metrics.csv",
+  "last_step": 1521,
+  "tokens": 99680256,
+  "final_train_loss_mean_last10": 1.1147,
+  "final_val_loss": 1.122831,
+  "final_val_step": 1500,
+  "best_val_loss": 1.122831,
+  "best_val_step": 1500,
+  "final_val_perplexity": 3.0735,
+  "median_tok_s": 30490.9,
+  "est_gpu_hours": 0.908
+}

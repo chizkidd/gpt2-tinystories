@@ -1,0 +1,15 @@
+{
+  "run_name": "smoke",
+  "host": "colab",
+  "csv": "metrics.csv",
+  "last_step": 50,
+  "tokens": 3276800,
+  "final_train_loss_mean_last10": 1.481,
+  "final_val_loss": 1.320677,
+  "final_val_step": 50,
+  "best_val_loss": 1.320677,
+  "best_val_step": 50,
+  "final_val_perplexity": 3.746,
+  "median_tok_s": 29276.9,
+  "est_gpu_hours": 0.031
+}
